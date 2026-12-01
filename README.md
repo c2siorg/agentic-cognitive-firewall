@@ -264,6 +264,8 @@ cd demo && docker compose up --build                  # nine attack scenarios, n
 | Agent Kernel — `acf.adapters.agent_kernel.ACFInputGuardrail` | Input guardrail; accepts a `Session` |
 | TypeScript — `sdk/typescript` | `guardTool` for any async tool function, and `firewallNode` for LangGraph.js |
 
+See [the B0Bot integration report](docs/integrations/b0bot.md) for a runnable case study covering article Q&A and a database write in an existing LangGraph application.
+
 ---
 
 ## Testing
