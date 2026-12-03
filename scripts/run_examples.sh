@@ -5,8 +5,9 @@
 #   ACF_SIDECAR_BIN=path scripts/run_examples.sh   # or uses a given binary
 #
 # The basics run against the shipped policy; the banking examples, the LangChain
-# example (if langchain-core is installed) and the TypeScript example (if the
-# TypeScript SDK is built) run against the banking application policy.
+# example (if langchain-core is installed) and the TypeScript examples (if the
+# TypeScript SDK is built; the Vercel AI SDK one also needs Node 22 and
+# `npm ci` in examples/typescript) run against the banking application policy.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -74,8 +75,13 @@ else
 fi
 if command -v node >/dev/null && [ -f "$ROOT/sdk/typescript/dist/index.js" ]; then
     run node "$ROOT/examples/typescript/provenance.js"
+    if [ -d "$ROOT/examples/typescript/node_modules/ai" ] && node -e 'process.exit(+process.versions.node.split(".")[0] >= 22 ? 0 : 1)'; then
+        run node "$ROOT/examples/typescript/vercel_ai_agent.mjs"
+    else
+        echo "── skipping the Vercel AI SDK example: needs Node 22+ and npm ci in examples/typescript"
+    fi
 else
-    echo "── skipping the TypeScript example: node or sdk/typescript/dist is missing"
+    echo "── skipping the TypeScript examples: node or sdk/typescript/dist is missing"
 fi
 stop_sidecar
 

@@ -1,0 +1,9 @@
+{
+  "name": "acf-typescript-examples",
+  "private": true,
+  "description": "TypeScript SDK examples; vercel_ai_agent.mjs needs these packages, provenance.js needs none",
+  "dependencies": {
+    "ai": "^7.0.188",
+    "zod": "^4.6.7"
+  }
+}

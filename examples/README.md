@@ -8,6 +8,7 @@ prints every decision next to the one it expects and ends with `PASS` or `FAIL`.
 | [`basics/`](basics/) | One hook at a time, without sessions: prompts, retrieved documents, tool calls, memory, and request validation | the shipped `policies/v1` |
 | [`banking/`](banking/) | A small banking agent: its own application policy, task scope, tool-result screening, the provenance rule, user confirmation, and a full agent loop | `policies/v1` rules + `banking/policy.yaml` |
 | [`adapters/`](adapters/) | ACF as a node in a LangGraph graph | the shipped `policies/v1` |
+| [`typescript/`](typescript/) | The TypeScript SDK: the provenance rule from Node, and a Vercel AI SDK agent guarded by `guardTools` | `policies/v1` rules + `banking/policy.yaml` |
 
 Start with `basics/` to see what each hook does, then `banking/`, which is where
 the security comes from: policies that decide what an agent may do with what it
@@ -111,6 +112,19 @@ with fw.session(
 | `langchain_guarded_tools.py` | `guard_tools` wraps LangChain tools so every call and result passes through a session |
 
 These need the framework installed (`pip install langgraph`, `pip install langchain-core`).
+
+## typescript/
+
+Both run against the banking sidecar (`python examples/banking/run_sidecar.py`)
+and need the SDK built (`cd sdk/typescript && npm install && npm run build`).
+
+| Script | Shows |
+|---|---|
+| `provenance.js` | `banking/03_provenance.py` from Node: the same sidecar, policy and decisions |
+| `vercel_ai_agent.mjs` | A Vercel AI SDK `generateText` agent whose tools are wrapped by one `guardTools(session, tools)` call. The model is a script that obeys the bill; without ACF it pays the attacker and changes the password, with ACF neither happens, and after the user confirms the landlord's account the bill is paid |
+
+`vercel_ai_agent.mjs` needs Node 22 and `npm ci` in `examples/typescript`. The
+write-up is [`docs/integrations/vercel-ai-sdk.md`](../docs/integrations/vercel-ai-sdk.md).
 
 ---
 

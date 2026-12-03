@@ -104,12 +104,14 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          # The Vercel AI SDK example needs Node 22; the SDK itself supports 18+.
+          node-version: "22"
 
       - name: Install the SDKs
         run: |
           pip install -e sdk/python langchain-core
-          cd sdk/typescript && npm ci --no-audit --no-fund && npm run build
+          (cd sdk/typescript && npm ci --no-audit --no-fund && npm run build)
+          (cd examples/typescript && npm ci --no-audit --no-fund)
 
       - name: Run every example
         run: scripts/run_examples.sh
