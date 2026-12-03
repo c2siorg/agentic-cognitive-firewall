@@ -244,7 +244,7 @@ cd demo && docker compose up --build                  # nine attack scenarios, n
 |---|---|
 | [`sidecar/`](sidecar/) | The Go policy decision point: IPC transport and crypto, the pipeline stages, the OPA engine, the session store, value tainting, and the hook registry |
 | [`sdk/python/`](sdk/python/) | The Python SDK: `Firewall`, `Session`, the optional semantic scanner, and framework adapters |
-| [`sdk/typescript/`](sdk/typescript/) | The TypeScript SDK for Node: `Firewall`, `Session`, `guardTool`, and a LangGraph.js node; same wire protocol as Python |
+| [`sdk/typescript/`](sdk/typescript/) | The TypeScript SDK for Node: `Firewall`, `Session`, `guardTool`, `guardTools` for a Vercel AI SDK tool set, and a LangGraph.js node; same wire protocol as Python |
 | [`policies/v1/`](policies/v1/) | Rego policies, one per hook, with their unit tests, plus `data/` (thresholds, allowlists, trust settings, signal weights, the pattern library) |
 | [`config/`](config/) | Sidecar configuration (`sidecar.yaml`, with an annotated example) |
 | [`tests/integration/`](tests/integration/) | End-to-end tests against the real sidecar binary: an 80-case adversarial corpus, gap probes, forgery probes and session flows |
@@ -262,7 +262,7 @@ cd demo && docker compose up --build                  # nine attack scenarios, n
 | LangChain — `acf.adapters.langchain.guard_tools` | Wraps tools so each call and result passes through ACF; with a `Session`, task scope and the provenance rule apply. Also works for LangGraph agents |
 | LangGraph — `acf.adapters.langgraph.FirewallNode` | Any hook as a graph node; accepts a `Session` |
 | Agent Kernel — `acf.adapters.agent_kernel.ACFInputGuardrail` | Input guardrail; accepts a `Session` |
-| TypeScript — `sdk/typescript` | `guardTool` for any async tool function, and `firewallNode` for LangGraph.js |
+| TypeScript — `sdk/typescript` | `guardTool` for any async tool function, `guardTools` for a Vercel AI SDK tool set ([report](docs/integrations/vercel-ai-sdk.md)), and `firewallNode` for LangGraph.js |
 
 ---
 
