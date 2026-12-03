@@ -21,6 +21,8 @@ scanners = [
 # Agent Kernel install yet, so no compatible range has been confirmed. Add a
 # lower bound once acf.adapters.agent_kernel is smoke-tested against one.
 agentkernel = ["agentkernel"]
+# The MCP adapter and proxy (acf.adapters.mcp) use the 2.x API.
+mcp = ["mcp>=2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
