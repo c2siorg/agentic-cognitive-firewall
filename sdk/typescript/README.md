@@ -54,6 +54,12 @@ whose `sanitisedText` replaces the input (`isSanitised(result)` tells them apart
   the Vercel AI SDK, or a hand-written loop. A blocked call never runs and
   resolves to a refusal the agent can read; pass `{ throwOnBlock: true }` to throw
   `FirewallBlocked` instead.
+- `guardTools(guard, tools)` wraps every tool in a tool set keyed by tool name,
+  such as the `tools` the Vercel AI SDK's `generateText` takes:
+  `generateText({ model, tools: guardTools(session, tools), prompt })`. Other
+  fields of each tool are kept. When ACF replaces an output with a refusal or
+  sanitised text, the tool's `toModelOutput` is skipped for that call and the
+  model gets the text. Tools without `execute` are left as they are.
 - `firewallNode(guard, hook, key)` is a LangGraph.js node that runs `onPrompt`,
   `onContext` or `onToolResult` on a value in state.
 
@@ -63,7 +69,9 @@ and the provenance rule.
 ## Example
 
 [`examples/typescript/provenance.js`](../../examples/typescript/provenance.js)
-runs the banking provenance scenario from Node against the banking policy.
+runs the banking provenance scenario from Node against the banking policy, and
+[`examples/typescript/vercel_ai_agent.mjs`](../../examples/typescript/vercel_ai_agent.mjs)
+runs a Vercel AI SDK agent with `guardTools` against the same policy.
 
 ## Not in this SDK
 

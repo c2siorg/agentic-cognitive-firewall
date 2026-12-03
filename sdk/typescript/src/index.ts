@@ -21,4 +21,11 @@ export {
   type TaskScope,
 } from "./models";
 export { firewallNode, type NodeHook } from "./adapters/langgraph";
-export { guardTool, BLOCKED_CALL, WITHHELD_RESULT, type GuardToolOptions } from "./adapters/tools";
+export {
+  guardTool,
+  guardTools,
+  BLOCKED_CALL,
+  WITHHELD_RESULT,
+  type GuardToolOptions,
+  type GuardableTool,
+} from "./adapters/tools";
