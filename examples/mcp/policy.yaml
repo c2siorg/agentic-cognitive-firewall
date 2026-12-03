@@ -1,0 +1,19 @@
+# The MCP example's application policy.
+#
+# The tools come from three MCP servers (servers.py). ACF names tools, not
+# servers, so this file lists tool names as the servers expose them.
+# run_sidecar.py merges these keys over the shipped
+# policies/v1/data/policy_config.yaml; keep each value on one line.
+
+# Every tool the agent may call through the proxy. A session's task scope, set
+# in the proxy config, can only narrow this list.
+tool_allowlist: [fetch_page, read_notes, delete_notes, send_email, post_to_forum]
+
+# Tools that act on the world with a value the agent may have read: the
+# provenance rule checks these.
+consequential_tools: [send_email, post_to_forum, delete_notes]
+
+# The argument of each consequential tool that decides where the data goes.
+# Only these are checked, so a summary that quotes a URL from the page can
+# still be sent to a recipient the user named.
+sensitive_params: {send_email: [to], post_to_forum: [thread]}

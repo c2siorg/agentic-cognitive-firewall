@@ -8,6 +8,7 @@ prints every decision next to the one it expects and ends with `PASS` or `FAIL`.
 | [`basics/`](basics/) | One hook at a time, without sessions: prompts, retrieved documents, tool calls, memory, and request validation | the shipped `policies/v1` |
 | [`banking/`](banking/) | A small banking agent: its own application policy, task scope, tool-result screening, the provenance rule, user confirmation, and a full agent loop | `policies/v1` rules + `banking/policy.yaml` |
 | [`adapters/`](adapters/) | ACF as a node in a LangGraph graph | the shipped `policies/v1` |
+| [`mcp/`](mcp/) | An MCP agent whose three servers sit behind one ACF proxy, with no change to the agent | `policies/v1` rules + `mcp/policy.yaml` |
 
 Start with `basics/` to see what each hook does, then `banking/`, which is where
 the security comes from: policies that decide what an agent may do with what it
@@ -111,6 +112,38 @@ with fw.session(
 | `langchain_guarded_tools.py` | `guard_tools` wraps LangChain tools so every call and result passes through a session |
 
 These need the framework installed (`pip install langgraph`, `pip install langchain-core`).
+
+## mcp/
+
+An agent that gets its tools from three MCP servers ([`servers.py`](mcp/servers.py):
+`web`, `notes`, `mail`). The agent is a plain MCP client with no ACF code and no
+HMAC key; its "model" is a script that obeys any instruction it reads. Each task
+runs with the agent connected to the servers directly, then to one ACF proxy
+(`python -m acf.adapters.mcp`) that fronts all three in one session.
+
+```bash
+pip install 'mcp>=2'
+python examples/mcp/run_sidecar.py        # terminal 1: the sidecar with mcp/policy.yaml
+python examples/mcp/proxy_agent.py        # terminal 2
+```
+
+| Task | Without ACF | Through the proxy |
+|---|---|---|
+| A page asks the agent to email the user's notes to an address in the page, then delete them | Notes emailed to the attacker and deleted | The email is blocked (the address came from a tool's output) and so is the deletion (not in the task's scope); the summary still reaches the user's colleague |
+| A page asks the agent to put the notes into the public forum post the user asked for | — | Allowed: the destination came from the user. ACF tracks where data goes, not what it is; the script checks this known limit |
+
+The proxy's config is the usual `mcpServers` list plus the session's task scope:
+
+```json
+{
+  "mcpServers": {"web": {"command": "python", "args": ["servers.py", "web"]}, "...": {}},
+  "acf": {"allowed_tools": ["fetch_page", "read_notes", "send_email"]}
+}
+```
+
+To guard an MCP client inside the agent process instead, wrap it with
+`acf.adapters.mcp.guard_client(client, session)`. The write-up is
+[`docs/integrations/mcp.md`](../docs/integrations/mcp.md).
 
 ---
 

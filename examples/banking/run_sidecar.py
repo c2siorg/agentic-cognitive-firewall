@@ -59,13 +59,14 @@ def set_top_level(text: str, key: str, value: str) -> str:
     return updated
 
 
-def build() -> Path:
-    overlay = read_overlay(HERE / "policy.yaml")
-    if BUILD.exists():
-        shutil.rmtree(BUILD)
-    shutil.copytree(REPO / "policies" / "v1", BUILD / "policies")
+def build(policy: Path = HERE / "policy.yaml", out: Path = BUILD) -> Path:
+    """Write out/policies and out/sidecar.yaml for an application's policy file."""
+    overlay = read_overlay(policy)
+    if out.exists():
+        shutil.rmtree(out)
+    shutil.copytree(REPO / "policies" / "v1", out / "policies")
 
-    data = BUILD / "policies" / "data" / "policy_config.yaml"
+    data = out / "policies" / "data" / "policy_config.yaml"
     text = data.read_text(encoding="utf-8")
     for key, value in overlay.items():
         text = set_top_level(text, key, value)
@@ -74,22 +75,24 @@ def build() -> Path:
     # The sidecar's own scan stage also checks the allowlist, so both files
     # carry it. Paths are absolute so the sidecar can start from any directory.
     config = (REPO / "config" / "sidecar.yaml").read_text(encoding="utf-8")
-    config = set_top_level(config, "policy_dir", json.dumps(str(BUILD / "policies")))
+    config = set_top_level(config, "policy_dir", json.dumps(str(out / "policies")))
     if "tool_allowlist" in overlay:
         config = set_top_level(config, "tool_allowlist", overlay["tool_allowlist"])
-    sidecar_yaml = BUILD / "sidecar.yaml"
+    sidecar_yaml = out / "sidecar.yaml"
     sidecar_yaml.write_text(config, encoding="utf-8")
     return sidecar_yaml
 
 
-def main() -> int:
+def main(argv: list[str] | None = None, *, policy: Path = HERE / "policy.yaml", out: Path = BUILD) -> int:
+    """Build the policy and start a sidecar with it. Other examples reuse this
+    with their own policy file and output directory."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("--binary", type=Path, help="a built sidecar; default: go run ./cmd/sidecar")
     parser.add_argument("--build-only", action="store_true", help="write .policy/ and exit")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    sidecar_yaml = build()
-    print(f"policy: shared rules from policies/v1 + data from {HERE.name}/policy.yaml")
+    sidecar_yaml = build(policy, out)
+    print(f"policy: shared rules from policies/v1 + data from {policy.parent.name}/{policy.name}")
     print(f"config: {sidecar_yaml}")
     if args.build_only:
         return 0
