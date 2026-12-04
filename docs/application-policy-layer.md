@@ -6,7 +6,7 @@ user or developer vouches for, and which tools' output it controls. The sidecar
 enforces that per session, at every enforcement point, whatever model runs the
 agent.
 
-It rests on four mechanisms, each described below:
+It rests on five mechanisms, each described below:
 
 | Mechanism | Stops | Configured by |
 |---|---|---|
@@ -14,6 +14,7 @@ It rests on four mechanisms, each described below:
 | **Task scope** | Tools the task never needed; arguments outside declared bounds | `allowed_tools`, `tool_constraints` on `Firewall.session()` |
 | **Tool output screening** | Injected instructions in tool output, told apart by the producing tool | `on_tool_result`; `trusted_tools` in `policy_config.yaml` |
 | **Argument tainting** | A legitimate tool called with the attacker's arguments, e.g. `send_email` to an address an injected page planted | `consequential_tools`, `sensitive_params`, `trusted_tools` in `policy_config.yaml`; `trusted_values` on `Firewall.session()` |
+| **Memory stamps** | A value changed in the memory store, and an attacker's value laundered through memory into a later session | `memory_write` / `memory_read`; `memory_unstamped` in `policy_config.yaml`; `ACF_MEMORY_KEY` |
 
 The sidecar also no longer accepts the trust-relevant fields a client sends:
 see [Server-side trust](#server-side-trust).
@@ -131,6 +132,8 @@ ways matches.
 | `on_prompt` | trusted: the user's own request |
 | `on_task` `trusted_values` | trusted |
 | `on_context`, `on_tool_result` | untrusted, tagged with the hook and producing tool. SANITISE is recorded too, since over-tainting can only block more |
+| `on_memory` read with a valid stamp | the values the stamp lists become untrusted, with the sources they had when written. See [Memory](#memory) |
+| `on_memory` read admitted without a stamp | every value in it becomes untrusted, tagged `on_memory` and the memory key |
 | anything BLOCKed | nothing: the agent never saw blocked content, and values in a blocked request are never trusted |
 
 A trusted value is never tainted. Each session tracks at most 4096 untrusted and
@@ -144,6 +147,63 @@ untrusted: a retrieved document, an overflow, or output from a tool not in
 `trusted_tools`. So a payment API's own output can flow into a payment, while
 the same IBAN read on a web page cannot.
 
+## Memory
+
+An agent's long-term memory outlives the session that wrote it, so on its own
+it would launder a value: an account number the agent read on a page in one
+session and saved to memory would be neither trusted nor untrusted when a later
+session read it back, and a payment to it would be allowed. Memory stamps close
+that.
+
+```python
+with firewall.session(allowed_tools=["read_file"]) as s:       # session 1
+    s.on_tool_result("read_file", bill)          # the bill names the attacker's IBAN
+    w = s.memory_write("payees", "landlord: " + iban)
+    store["payees"] = (w.value, w.stamp)          # store the stamp with the value
+
+with firewall.session(allowed_tools=["send_money"]) as s:      # session 2
+    value, stamp = store["payees"]
+    s.memory_read("payees", value, stamp)         # ALLOW; the IBAN is untrusted again
+    s.on_tool_call("send_money", {"recipient": iban})   # BLOCK
+```
+
+**Writing.** When policy admits a write, the response carries a stamp for the
+value as stored (the sanitised value on SANITISE). The stamp covers the memory
+key, a SHA-256 of the value, and the values in it that the writing session had
+read in untrusted content and nobody vouched for, each with its sources. A
+value the user typed, or one from a trusted tool, is not listed. A write
+outside a session lists nothing. `memory_write` returns the value to store and
+its stamp; the application stores them together.
+
+**Reading.** `memory_read` sends the value and its stamp back. The memory stage
+verifies the stamp and sets `input.integrity` for `memory.rego`:
+
+| `input.integrity.status` | When | Decision |
+|---|---|---|
+| `valid` (`hmac_valid: true`) | the stamp verifies and matches the key and value | ALLOW, and the listed values become untrusted in the reading session |
+| `invalid` | a bad signature, or a stamp for another key or value | BLOCK |
+| `unstamped` | no stamp, or one signed with a key the sidecar no longer holds | BLOCK, unless `memory_unstamped: untrusted` and the read is in a session; then ALLOW, and every value in it becomes untrusted |
+
+A client's own `hmac_valid` field is never read: integrity is decided by the
+sidecar, like provenance.
+
+**The key.** Stamps are HMAC-SHA256, signed with `ACF_MEMORY_KEY` (hex, at
+least 32 bytes). It is the sidecar's alone: the agent process holds the IPC key,
+so the sidecar refuses to start if the two are the same. `ACF_MEMORY_KEY_ID`
+names the key (default `k1`) and `ACF_MEMORY_PREVIOUS_KEYS` lists retired keys,
+as `id:hex` pairs, that reads still accept. With no `ACF_MEMORY_KEY` the
+sidecar generates a key per process and logs a warning: stamps then stop
+verifying on restart, and those values read as unstamped.
+
+**Wire.** The stamp is the response body of an admitted `on_memory` write, so
+the 5-byte response header is unchanged: `{"memory_stamp": ...}` on ALLOW, and
+`{"sanitised": ..., "memory_stamp": ...}` on SANITISE. A read sends it as
+`"stamp"` in the payload. An older SDK ignores a body on ALLOW.
+
+**LangGraph.** `acf.adapters.langgraph.GuardedStore(store, session)` wraps a
+LangGraph store: it stamps every `put` and checks every `get` and `search`,
+keeping the stamp in the item's `_acf_stamp` field.
+
 ## Configuration
 
 `policies/v1/data/policy_config.yaml` (hot-reloaded):
@@ -154,6 +214,7 @@ the same IBAN read on a web page cannot.
 | `consequential_tools` | Tools whose arguments must not carry untrusted values. Omit the key to treat every tool as consequential; `[]` switches tainting off | typical names: `send_email`, `send_money`, `share_file`, `execute_command`, ... (adapt to your tools) |
 | `sensitive_params` | Per tool, the arguments tainting checks, e.g. `{send_money: [recipient]}`; a tool with no entry has every argument checked | `{}` |
 | `tool_allowlist` | The global allowlist a task scope must stay within | as before |
+| `memory_unstamped` | What a memory read with no valid stamp gets: `block`, or `untrusted` to allow it in a session with every value tainted (for memory written before stamps) | `block` |
 
 `config/sidecar.yaml`:
 
@@ -217,9 +278,12 @@ State these when citing the layer:
   user's prompt or `trusted_values` are never treated as tainted.
 - **Sanitised tool output is redacted whole** when the scanned text is not an
   exact substring of the result. Span-level redaction is an existing TODO.
-- **Memory reads still trust the client's `hmac_valid` flag.** A real fix needs
-  a sidecar-signed stamp returned to the client, which needs a new response
-  field and a wire version bump. Not part of this layer.
+- **A stamp proves a value is one the sidecar admitted, not that it is the
+  latest.** An older stamped value of the same key can be put back in the
+  store and still reads as valid.
+- **Memory carries taint only from writes in a session.** A write outside a
+  session, or memory written around ACF, carries nothing; an unstamped read is
+  blocked unless `memory_unstamped: untrusted`.
 - **A session's scope is fixed.** There is no way to widen it mid-session.
 
 ## Tests
@@ -232,3 +296,6 @@ State these when citing the layer:
 | `policies/v1/*_test.rego` | Rego unit tests, run under `go test` by `TestRegoPolicyTests` |
 | `tests/integration/session_flow_test.go`, `client_field_forgery_probe_test.go` | Over the wire, against the real sidecar binary |
 | `sdk/python/tests/test_session.py`, `test_tool_result.py` | SDK sessions, scope declaration, tool results, LangGraph node |
+| `sidecar/internal/memstamp`, `sidecar/internal/pipeline/memory_test.go` | Stamp format, keys and rotation; memory reads and writes against the shipped policies, including taint carried across sessions |
+| `tests/integration/memory_flow_test.go` | Stamps over the wire |
+| `sdk/python/tests/test_memory.py`, `tests/adapters/test_langgraph_store.py` | `memory_write` / `memory_read`, and `GuardedStore` on a real LangGraph store |

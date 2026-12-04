@@ -147,6 +147,12 @@ func waitForSocket(path string, timeout time.Duration) bool {
 // send fires one payload at the sidecar and returns the decision name.
 func send(t *testing.T, pc payloadCase) string {
 	t.Helper()
+	return decisionName(exchange(t, pc).Decision)
+}
+
+// exchange sends pc and returns the whole response frame, body included.
+func exchange(t *testing.T, pc payloadCase) *transport.ResponseFrame {
+	t.Helper()
 
 	signals := []map[string]any{}
 	if pc.Signals != nil {
@@ -189,7 +195,7 @@ func send(t *testing.T, pc payloadCase) string {
 	if err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	return decisionName(resp.Decision)
+	return resp
 }
 
 func decisionName(b byte) string {

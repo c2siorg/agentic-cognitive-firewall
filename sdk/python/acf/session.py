@@ -23,7 +23,7 @@ import re
 import secrets
 from typing import TYPE_CHECKING, Any
 
-from .models import ChunkResult, Decision, FirewallError, SanitiseResult
+from .models import ChunkResult, Decision, FirewallError, MemoryWrite, SanitiseResult
 
 if TYPE_CHECKING:
     from .firewall import Firewall
@@ -123,3 +123,16 @@ class Session:
     def on_tool_result(self, tool: str, result: Any) -> Decision | SanitiseResult:
         """Evaluate a tool's output in this session. See Firewall.on_tool_result."""
         return self._firewall._on_tool_result(tool, result, session_id=self.id)
+
+    def memory_write(self, key: str, value: str) -> MemoryWrite:
+        """Check a memory write in this session and get its stamp. See Firewall.memory_write.
+
+        The stamp lists the values in the stored text that this session read
+        in untrusted content, so they stay untrusted in whichever session
+        reads them back.
+        """
+        return self._firewall._memory_write(key, value, session_id=self.id)
+
+    def memory_read(self, key: str, value: str, stamp: str | None) -> Decision | SanitiseResult:
+        """Check a memory read in this session. See Firewall.memory_read."""
+        return self._firewall._memory_read(key, value, stamp, session_id=self.id)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/acf-sdk/sidecar/internal/benchdata"
 	"github.com/acf-sdk/sidecar/internal/config"
+	"github.com/acf-sdk/sidecar/internal/memstamp"
 	"github.com/acf-sdk/sidecar/internal/policy"
 	"github.com/acf-sdk/sidecar/internal/state"
 	"github.com/acf-sdk/sidecar/pkg/decision"
@@ -22,6 +23,13 @@ import (
 // tool allowlist, and payments_api is a trusted tool. Everything else,
 // including consequential_tools, is as shipped.
 func newTaintEnv(t *testing.T) *Pipeline {
+	t.Helper()
+	return newTaintEnvWith(t, nil, nil)
+}
+
+// newTaintEnvWith is newTaintEnv with further edits to policy_config.yaml, if
+// edit is not nil, and the memory stage signing with stamper, if not nil.
+func newTaintEnvWith(t *testing.T, edit func(string) string, stamper *memstamp.Stamper) *Pipeline {
 	t.Helper()
 	dir := t.TempDir()
 	copyTree(t, benchdata.PolicyDir(), dir)
@@ -37,6 +45,9 @@ func newTaintEnv(t *testing.T) *Pipeline {
 		t.Fatal("policy_config.yaml no longer has trusted_tools: []")
 	}
 	text = strings.Replace(text, "trusted_tools: []", "trusted_tools: [payments_api]", 1)
+	if edit != nil {
+		text = edit(text)
+	}
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -58,13 +69,24 @@ func newTaintEnv(t *testing.T) *Pipeline {
 	store := state.NewTTLStore(time.Minute, 100)
 	t.Cleanup(store.Stop)
 	stage := NewSessionStage(store)
+	if stamper == nil {
+		return NewWithEvaluator(cfg, []Stage{
+			NewValidateStage(),
+			stage,
+			NewNormaliseStage(),
+			NewScanStage(cfg, pats.Entries),
+			NewAggregateStage(cfg, eng),
+		}, eng).OnDecision(stage)
+	}
+	mem := NewMemoryStage(stamper, store)
 	return NewWithEvaluator(cfg, []Stage{
 		NewValidateStage(),
 		stage,
+		mem,
 		NewNormaliseStage(),
 		NewScanStage(cfg, pats.Entries),
 		NewAggregateStage(cfg, eng),
-	}, eng).OnDecision(stage)
+	}, eng).OnDecision(stage).OnDecision(mem).OnRespond(mem)
 }
 
 func copyTree(t *testing.T, src, dst string) {

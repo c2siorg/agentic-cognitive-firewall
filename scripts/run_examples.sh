@@ -5,8 +5,9 @@
 #   ACF_SIDECAR_BIN=path scripts/run_examples.sh   # or uses a given binary
 #
 # The basics run against the shipped policy; the banking examples, the LangChain
-# example (if langchain-core is installed) and the TypeScript example (if the
-# TypeScript SDK is built) run against the banking application policy.
+# example (if langchain-core is installed), the LangGraph memory example (if
+# langgraph is installed) and the TypeScript example (if the TypeScript SDK is
+# built) run against the banking application policy.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -71,6 +72,11 @@ if "$PYTHON" -c "import langchain_core" 2>/dev/null; then
     run "$PYTHON" "$ROOT/examples/adapters/langchain_guarded_tools.py"
 else
     echo "── skipping the LangChain example: langchain-core is not installed"
+fi
+if "$PYTHON" -c "import langgraph.store.memory" 2>/dev/null; then
+    run "$PYTHON" "$ROOT/examples/adapters/langgraph_memory.py"
+else
+    echo "── skipping the LangGraph memory example: langgraph is not installed"
 fi
 if command -v node >/dev/null && [ -f "$ROOT/sdk/typescript/dist/index.js" ]; then
     run node "$ROOT/examples/typescript/provenance.js"

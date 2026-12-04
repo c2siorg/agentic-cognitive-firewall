@@ -104,7 +104,12 @@ func memoryInput(rc *riskcontext.RiskContext, input map[string]any) {
 	if v, ok := m["value"].(string); ok {
 		input["payload_size_bytes"] = len([]byte(v))
 	}
-	input["integrity"] = map[string]any{
-		"hmac_valid": m["hmac_valid"],
+	// Integrity is what the memory stage verified from the stamp sent back
+	// with a read. A client's own "hmac_valid" claim is never read: integrity
+	// is decided by the sidecar, like provenance.
+	if rc.Integrity != nil {
+		input["integrity"] = rc.Integrity
+	} else {
+		input["integrity"] = map[string]any{"hmac_valid": false, "status": "unstamped"}
 	}
 }
