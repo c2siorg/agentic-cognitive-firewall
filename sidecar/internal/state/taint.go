@@ -10,7 +10,9 @@ const (
 
 // TaintSource says where the agent read an untrusted value.
 type TaintSource struct {
-	// Hook is "on_context" or "on_tool_result".
+	// Hook is "on_context" or "on_tool_result", or "on_memory" for a value
+	// read from memory with nothing to vouch for where it came from. A value
+	// read from stamped memory keeps the hook it was first read from.
 	Hook string
 	// Tool names the tool for on_tool_result, and is empty otherwise.
 	Tool string

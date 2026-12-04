@@ -24,6 +24,11 @@ tool_allowlist:          # tools permitted by allowlist gate; empty = block all;
 
 memory_key_allowlist: [] # permitted memory keys; empty = allow all
 
+memory_unstamped: block   # a memory read whose value has no sidecar stamp (or one from a key the
+                          # sidecar no longer holds): "block" (default), or "untrusted" to allow it
+                          # inside a session with every value in it tainted, e.g. while migrating
+                          # memory written before stamps
+
 destination_allowlist:    # permitted network destinations for tool calls; omit key = allow all
   - api.example.com
   - cdn.example.com

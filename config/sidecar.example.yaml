@@ -38,6 +38,11 @@ memory_key_allowlist: []          # populate with permitted memory keys; empty =
 # engine hot-reloads them. A signal_weights table here is ignored (and logged).
 
 # HMAC key is loaded from the ACF_HMAC_KEY environment variable at startup.
+# Memory stamps are signed with ACF_MEMORY_KEY (hex, min 32 bytes), a key only
+# the sidecar holds and never ACF_HMAC_KEY. ACF_MEMORY_KEY_ID names it (default
+# k1); ACF_MEMORY_PREVIOUS_KEYS lists retired keys still accepted on reads, as
+# id:hex pairs. Without ACF_MEMORY_KEY the sidecar generates a key per process,
+# and stamps stop verifying after a restart.
 # Minimum 32 bytes, hex-encoded.
 # Generate: python3 -c "import secrets; print(secrets.token_hex(32))"
 

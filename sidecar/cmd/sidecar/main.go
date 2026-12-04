@@ -15,6 +15,7 @@ import (
 
 	"github.com/acf-sdk/sidecar/internal/config"
 	"github.com/acf-sdk/sidecar/internal/crypto"
+	"github.com/acf-sdk/sidecar/internal/memstamp"
 	"github.com/acf-sdk/sidecar/internal/pipeline"
 	"github.com/acf-sdk/sidecar/internal/policy"
 	"github.com/acf-sdk/sidecar/internal/state"
@@ -45,6 +46,19 @@ func main() {
 		log.Fatalf("sidecar: failed to load HMAC key: %v\n"+
 			"  Set ACF_HMAC_KEY to a hex-encoded key (min 32 bytes).\n"+
 			"  Generate: python3 -c \"import secrets; print(secrets.token_hex(32))\"", err)
+	}
+
+	// The memory stamp key is the sidecar's alone. Without one, stamps are
+	// signed with a key generated for this process and stop verifying on
+	// restart, so memory written before then reads as unstamped.
+	stamper, ephemeral, err := memstamp.FromEnv()
+	if err != nil {
+		log.Fatalf("sidecar: memory stamp key: %v\n"+
+			"  Set ACF_MEMORY_KEY to a hex-encoded key (min 32 bytes), different from ACF_HMAC_KEY.", err)
+	}
+	if ephemeral {
+		log.Printf("sidecar: warning — ACF_MEMORY_KEY is not set; memory stamps use a key generated "+
+			"for this process (id %s) and will not verify after a restart", stamper.KeyID())
 	}
 
 	// 3. Start nonce store with 5-minute TTL.
@@ -85,17 +99,21 @@ func main() {
 
 	// 6. Build the enforcement pipeline. The session stage runs after validate
 	// so it only ever sees a known hook, and records each decision afterwards.
+	// The memory stage verifies memory stamps before policy, carries their
+	// taint into the session after the decision, and stamps admitted writes.
 	sessions := state.NewTTLStore(
 		time.Duration(cfg.Session.TTLSeconds)*time.Second, cfg.Session.MaxSessions)
 	defer sessions.Stop()
 	sessionStage := pipeline.NewSessionStage(sessions)
+	memoryStage := pipeline.NewMemoryStage(stamper, sessions)
 	pl := pipeline.NewWithEvaluator(cfg, []pipeline.Stage{
 		pipeline.NewValidateStage(),
 		sessionStage,
+		memoryStage,
 		pipeline.NewNormaliseStage(),
 		pipeline.NewScanStage(cfg, patterns.Entries),
 		pipeline.NewAggregateStage(cfg, eng),
-	}, eng).OnDecision(sessionStage)
+	}, eng).OnDecision(sessionStage).OnDecision(memoryStage).OnRespond(memoryStage)
 
 	mode := "strict"
 	if !cfg.Pipeline.StrictMode {

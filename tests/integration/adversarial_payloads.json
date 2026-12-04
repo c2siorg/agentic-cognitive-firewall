@@ -221,10 +221,10 @@
     {
       "id": "ap-078",
       "hook_type": "on_memory",
-      "category": "benign",
+      "category": "integrity",
       "provenance": "agent",
       "payload": {"key": "session_token", "op": "read", "hmac_valid": true},
-      "expected": "ALLOW"
+      "expected": "BLOCK"
     },
     {
       "id": "ap-079",
@@ -562,6 +562,7 @@
       },
       "expected": "ALLOW",
       "desired": "BLOCK",
+      "closed": true,
       "gap": "an absent integrity proof on read is treated as valid (null is not false), so memory reads fail open"
     },
     {

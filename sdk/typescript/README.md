@@ -43,6 +43,8 @@ Or call the hooks directly:
 | `onToolCall(name, params)` | before a tool runs |
 | `onToolResult(tool, result)` | before the model reads a tool's output |
 | `onMemory(key, value, op)` | memory reads and writes |
+| `memoryWrite(key, value)` | a memory write; returns the value to store and the sidecar's stamp for it |
+| `memoryRead(key, value, stamp)` | a memory read, admitted only with the value's stamp |
 | `session(scope?)` | start a session; with a scope, the sidecar enforces it |
 
 Each hook resolves to `Decision.ALLOW`, `Decision.BLOCK`, or a `SanitiseResult`

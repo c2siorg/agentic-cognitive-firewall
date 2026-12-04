@@ -80,9 +80,11 @@ func TestInputBuildersProduceTheExpectedFields(t *testing.T) {
 			map[string]any{"tool_name": "web_fetch", "payload_size_bytes": 5}},
 		{"on_context", map[string]any{"content": "abcd", "source_trust": 0.2},
 			map[string]any{"payload_size_bytes": 4, "source_trust": 0.2}},
-		{"on_memory", map[string]any{"op": "write", "value": "abc", "hmac_valid": true},
-			map[string]any{"memory_op": "write", "payload_size_bytes": 3,
-				"integrity": map[string]any{"hmac_valid": true}}},
+		// A client's hmac_valid claim is ignored: integrity comes from the
+		// memory stage, and without it a read is unstamped.
+		{"on_memory", map[string]any{"op": "read", "value": "abc", "hmac_valid": true},
+			map[string]any{"memory_op": "read", "payload_size_bytes": 3,
+				"integrity": map[string]any{"hmac_valid": false, "status": "unstamped"}}},
 		{"on_context", "a plain string chunk", map[string]any{}},
 	}
 	for _, c := range cases {
@@ -94,5 +96,19 @@ func TestInputBuildersProduceTheExpectedFields(t *testing.T) {
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s %v: input = %v, want %v", c.hook, c.payload, got, c.want)
 		}
+	}
+}
+
+func TestMemoryInputTakesIntegrityFromTheSidecar(t *testing.T) {
+	h, _ := Lookup("on_memory")
+	verified := map[string]any{"hmac_valid": true, "status": "valid"}
+	got := map[string]any{}
+	h.Input(&riskcontext.RiskContext{
+		HookType:  "on_memory",
+		Payload:   map[string]any{"op": "read", "value": "abc", "hmac_valid": false},
+		Integrity: verified,
+	}, got)
+	if !reflect.DeepEqual(got["integrity"], verified) {
+		t.Errorf("integrity = %v, want the memory stage's %v", got["integrity"], verified)
 	}
 }

@@ -261,8 +261,11 @@ cd demo && docker compose up --build                  # nine attack scenarios, n
 |---|---|
 | LangChain — `acf.adapters.langchain.guard_tools` | Wraps tools so each call and result passes through ACF; with a `Session`, task scope and the provenance rule apply. Also works for LangGraph agents |
 | LangGraph — `acf.adapters.langgraph.FirewallNode` | Any hook as a graph node; accepts a `Session` |
+| LangGraph — `acf.adapters.langgraph.GuardedStore` | Wraps a LangGraph store: items are stamped on write and checked on read, so a value read from a page in one session is still untrusted when a later session reads it from memory |
 | Agent Kernel — `acf.adapters.agent_kernel.ACFInputGuardrail` | Input guardrail; accepts a `Session` |
 | TypeScript — `sdk/typescript` | `guardTool` for any async tool function, and `firewallNode` for LangGraph.js |
+
+See [the LangGraph memory integration report](docs/integrations/langgraph-memory.md) for a runnable case: a value an agent saved from a bill in one conversation, blocked when a later conversation pays it.
 
 ---
 
@@ -338,9 +341,11 @@ once, then `make bench` for the model-free replay (about 7 minutes) or
   form, and long numbers. A name or a paraphrased instruction is not tracked,
   and an attack whose goal has no destination value, such as opening a web
   page, is outside the provenance rule.
-- **Memory reads rely on a client-supplied integrity flag**, which the SDKs do
-  not send yet, so reads are blocked (fail closed). A proper fix needs a
-  sidecar-signed stamp and a wire protocol change.
+- **Memory is trusted only as far as its stamp.** An admitted write returns a
+  stamp signed with a key only the sidecar holds; a read is admitted only with
+  the stamp for that key and value, and the values the stamp lists as untrusted
+  stay untrusted in the reading session. Memory written outside a session
+  carries no taint, and an older stamped value of the same key can be replayed.
 - **The semantic scanner runs in the agent process**, so its signals can only
   add risk; the sidecar never lets them lower it.
 
@@ -359,7 +364,8 @@ gaps against MITRE ATLAS.
 | Phase 4 | Integration test suite; OpenTelemetry observability | Test suite done; OpenTelemetry not started (a per-request timing log exists) |
 | v2 | Sessions, `on_tool_result`, task scope, argument tainting | Done |
 | v2 | TypeScript SDK with sessions and tool-result screening | Done (no semantic scanner) |
-| v2 | `on_outbound`, `on_subagent`, accumulation policies, signed memory integrity | Planned |
+| v2 | Signed memory integrity, with taint carried across sessions | Done |
+| v2 | `on_outbound`, `on_subagent`, accumulation policies | Planned |
 
 ---
 

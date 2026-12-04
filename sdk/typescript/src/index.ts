@@ -17,6 +17,7 @@ export {
   FrameError,
   type ChunkResult,
   type HookResult,
+  type MemoryWrite,
   type SanitiseResult,
   type TaskScope,
 } from "./models";
