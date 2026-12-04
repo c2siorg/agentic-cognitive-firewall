@@ -130,8 +130,9 @@ The full results are in [evaluation.md](evaluation.md).
   the agent reads, not the agent's own code.
 - **Some attacks have nothing to track.** An injection that only makes the agent
   open a web page, or say something misleading in its reply, has no destination
-  value, so the provenance rule does not apply. A check on the agent's replies
-  is planned.
+  value, so the provenance rule does not apply to it. The agent's reply is
+  checked for one such route: a link or image to a host the agent read in
+  untrusted content, which a chat window fetches with no click, is removed.
 - **It tracks certain kinds of value**: email addresses, links, account numbers
   and long numbers. A name or a paraphrased instruction is not tracked.
 - **Memory across sessions** does not yet carry where a value originally came

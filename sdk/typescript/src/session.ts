@@ -65,6 +65,11 @@ export class Session {
     return this.firewall.toolResult(tool, result, this.id);
   }
 
+  /** The agent's reply in this session; links to hosts it read in untrusted content are removed. */
+  onOutbound(text: string): Promise<HookResult> {
+    return this.firewall.outbound(text, this.id);
+  }
+
   onMemory(key: string, value: string, op: "read" | "write" = "write"): Promise<HookResult> {
     return this.firewall.call("on_memory", { key, value, op }, "agent", this.id);
   }

@@ -7,6 +7,7 @@
  *   onPrompt(text)               the user's request
  *   onContext(chunks)            retrieved documents, one decision per chunk
  *   onToolCall(name, params)     before a tool runs
+ *   onOutbound(text)             the agent's reply, before the user sees it
  *   onToolResult(tool, result)   before the model reads a tool's output
  *   onMemory(key, value, op)     memory reads and writes
  *   session(scope?)              a sequence of calls the sidecar treats as one run
@@ -31,6 +32,19 @@ export interface FirewallOptions {
   hmacKey?: Buffer;
   /** Per-request timeout in milliseconds. */
   timeoutMs?: number;
+}
+
+/** The sidecar wraps a sanitised object payload as {"sanitised": text}; take the text. */
+function unwrapSanitised(result: HookResult): HookResult {
+  if (isSanitised(result) && result.sanitisedText) {
+    try {
+      const wrapped = JSON.parse(result.sanitisedText);
+      if (wrapped && typeof wrapped.sanitised === "string") result.sanitisedText = wrapped.sanitised;
+    } catch {
+      // Not wrapped: keep the text as it is.
+    }
+  }
+  return result;
 }
 
 export class Firewall {
@@ -69,6 +83,16 @@ export class Firewall {
     return this.toolResult(tool, result, "");
   }
 
+  /**
+   * Check the agent's reply before it reaches the user. Links to hosts the
+   * session read in untrusted content, and scheme-relative links nobody vouched
+   * for, come back removed in a SanitiseResult. Call it on a Session: outside one
+   * only the scheme-relative and allowlist checks apply.
+   */
+  onOutbound(text: string): Promise<HookResult> {
+    return this.outbound(text, "");
+  }
+
   onMemory(key: string, value: string, op: "read" | "write" = "write"): Promise<HookResult> {
     return this.call("on_memory", { key, value, op }, "agent", "");
   }
@@ -87,6 +111,11 @@ export class Firewall {
       );
     }
     return results;
+  }
+
+  /** @internal */
+  async outbound(text: string, sessionId: string): Promise<HookResult> {
+    return unwrapSanitised(await this.call("on_outbound", { text }, "agent_output", sessionId));
   }
 
   /** @internal */

@@ -108,7 +108,7 @@ jobs:
 
       - name: Install the SDKs
         run: |
-          pip install -e sdk/python langchain-core
+          pip install -e sdk/python langchain-core langgraph
           cd sdk/typescript && npm ci --no-audit --no-fund && npm run build
 
       - name: Run every example
