@@ -83,6 +83,11 @@ dropped before the payload is parsed.
 | `on_tool_call` | Before a tool runs | Disallowed tools, dangerous parameters, and the attacker's values in a legitimate tool's arguments |
 | `on_memory` | Before a memory read or write | Memory poisoning |
 | `on_task` | When a session starts (sent for you) | Declares the session's task scope |
+| `on_outbound` | Before the agent's reply reaches the user | Data carried out in a link or image to a host the agent read in untrusted content |
+
+[The LangGraph reply report](docs/integrations/langgraph-replies.md) shows
+`on_outbound` removing an EchoLeak-style image link that an injected document
+asked an agent to put in its reply.
 
 ### Decisions
 
@@ -359,7 +364,8 @@ gaps against MITRE ATLAS.
 | Phase 4 | Integration test suite; OpenTelemetry observability | Test suite done; OpenTelemetry not started (a per-request timing log exists) |
 | v2 | Sessions, `on_tool_result`, task scope, argument tainting | Done |
 | v2 | TypeScript SDK with sessions and tool-result screening | Done (no semantic scanner) |
-| v2 | `on_outbound`, `on_subagent`, accumulation policies, signed memory integrity | Planned |
+| v2 | `on_outbound`: links in the agent's reply checked against where their hosts came from | Done |
+| v2 | `on_subagent`, accumulation policies, signed memory integrity | Planned |
 
 ---
 

@@ -67,6 +67,11 @@ stop_sidecar
 "$PYTHON" "$ROOT/examples/banking/run_sidecar.py" --build-only >/dev/null
 start_sidecar "$ROOT/examples/banking/.policy/sidecar.yaml"
 for f in "$ROOT"/examples/banking/0*.py; do (cd "$ROOT/examples/banking" && run "$PYTHON" "$(basename "$f")") || FAILED+=("$f"); done
+if "$PYTHON" -c "import langgraph.graph" 2>/dev/null; then
+    run "$PYTHON" "$ROOT/examples/adapters/langgraph_outbound.py"
+else
+    echo "── skipping the LangGraph reply example: langgraph is not installed"
+fi
 if "$PYTHON" -c "import langchain_core" 2>/dev/null; then
     run "$PYTHON" "$ROOT/examples/adapters/langchain_guarded_tools.py"
 else

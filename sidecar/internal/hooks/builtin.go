@@ -4,6 +4,7 @@ package hooks
 import (
 	"errors"
 
+	"github.com/acf-sdk/sidecar/internal/taint"
 	"github.com/acf-sdk/sidecar/pkg/riskcontext"
 )
 
@@ -23,6 +24,43 @@ func init() {
 		Name: "on_tool_result", Policy: "acf.policy.tool_result", Provenance: "tool_output",
 		Input: toolResultInput, Validate: validateToolResult,
 	})
+	// on_outbound checks the agent's reply before it reaches the user, so a
+	// link to a host the agent read in untrusted content cannot carry data
+	// out when the reply is rendered.
+	Register(Hook{
+		Name: "on_outbound", Policy: "acf.policy.outbound", Provenance: "agent_output",
+		Input: outboundInput, Validate: validateOutbound,
+	})
+}
+
+// validateOutbound requires {"text": <reply>}.
+func validateOutbound(payload any) error {
+	m, ok := payload.(map[string]any)
+	if !ok {
+		return errors.New("outbound must be an object")
+	}
+	if _, ok := m["text"].(string); !ok {
+		return errors.New("text must be a string")
+	}
+	return nil
+}
+
+// outboundInput lists every link in the reply, so policy can decide on each
+// host whether or not the request is in a session.
+func outboundInput(rc *riskcontext.RiskContext, input map[string]any) {
+	m, ok := payloadMap(rc)
+	if !ok {
+		return
+	}
+	text, _ := m["text"].(string)
+	input["payload_size_bytes"] = len([]byte(text))
+	links := []any{}
+	for _, l := range taint.Links(text) {
+		links = append(links, map[string]any{
+			"url": l.URL, "host": l.Host, "scheme_relative": l.SchemeRelative,
+		})
+	}
+	input["links"] = links
 }
 
 func toolResultInput(rc *riskcontext.RiskContext, input map[string]any) {

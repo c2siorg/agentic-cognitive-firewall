@@ -13,6 +13,7 @@ It rests on four mechanisms, each described below:
 | **Sessions** | — (the foundation: the sidecar remembers earlier calls in an agent run) | `Firewall.session()`; `session` block in `sidecar.yaml` |
 | **Task scope** | Tools the task never needed; arguments outside declared bounds | `allowed_tools`, `tool_constraints` on `Firewall.session()` |
 | **Tool output screening** | Injected instructions in tool output, told apart by the producing tool | `on_tool_result`; `trusted_tools` in `policy_config.yaml` |
+| **Reply links** | Data carried out of the session in a link or image in the agent's reply | `on_outbound`; `outbound_url_allowlist` in `policy_config.yaml` |
 | **Argument tainting** | A legitimate tool called with the attacker's arguments, e.g. `send_email` to an address an injected page planted | `consequential_tools`, `sensitive_params`, `trusted_tools` in `policy_config.yaml`; `trusted_values` on `Firewall.session()` |
 
 The sidecar also no longer accepts the trust-relevant fields a client sends:
@@ -110,6 +111,43 @@ JSON-encodes structured results) and gets provenance `tool_output`.
 source the deployment controls, such as an internal API, and is not screened.
 `trusted_tools` ships empty, so all output is screened by default.
 
+## Reply links
+
+A reply rendered as Markdown or HTML fetches its images with no click. An
+injected instruction can make the agent put private data in the URL of an image
+on the attacker's host, so the data leaves when the user's chat window renders
+the reply, with no tool call for argument tainting to check (EchoLeak,
+CVE-2025-32711). `on_outbound` carries the reply, `{"text": <reply>}`, with
+provenance `agent_output`:
+
+```python
+reply = session.on_outbound(model_reply)          # before the user sees it
+if isinstance(reply, SanitiseResult):
+    model_reply = reply.sanitised_text            # links removed, the rest unchanged
+```
+
+The check is on where each linked host came from, not on image syntax, which has
+more than one form (EchoLeak passed a filter on inline images with a reference
+definition). Every link in the reply is found the way argument tainting finds
+URLs in content: with a scheme, starting with `www.`, or scheme-relative
+(`//host/path`), whatever Markdown or HTML surrounds it. `outbound.rego` removes
+a link when its host:
+
+| Rule | Removed unless the host was vouched for |
+|---|---|
+| Provenance | the session read the host in a retrieved document or in output from a tool not in `trusted_tools` (or the session overflowed) |
+| Scheme-relative | it is written `//host/path`, which content can name without the session extracting it |
+| Allowlist | `outbound_url_allowlist` is set and the host, or a domain it is under, is not in it. `[]` removes every link nobody vouched for |
+
+A host is vouched for when it appeared in the user's prompt, in
+`trusted_values` or in an `on_confirm`. The decision is SANITISE: each removed
+link becomes `[link removed]` and nothing else in the reply changes. The lexical
+scan's signals do not decide a reply, since a reply that quotes or refuses an
+attack is not one. A reply is never recorded: values in it become neither
+trusted nor untrusted.
+
+Outside a session only the scheme-relative and allowlist rules apply.
+
 ## Argument tainting
 
 The attacks a tool allowlist cannot stop use a tool the task legitimately needs
@@ -153,6 +191,7 @@ the same IBAN read on a web page cannot.
 | `trusted_tools` | Tools whose output is not screened and whose values do not taint | `[]` |
 | `consequential_tools` | Tools whose arguments must not carry untrusted values. Omit the key to treat every tool as consequential; `[]` switches tainting off | typical names: `send_email`, `send_money`, `share_file`, `execute_command`, ... (adapt to your tools) |
 | `sensitive_params` | Per tool, the arguments tainting checks, e.g. `{send_money: [recipient]}`; a tool with no entry has every argument checked | `{}` |
+| `outbound_url_allowlist` | Hosts a reply may link to; a listed domain allows its subdomains. Unset: only the provenance and scheme-relative rules apply | unset |
 | `tool_allowlist` | The global allowlist a task scope must stay within | as before |
 
 `config/sidecar.yaml`:
@@ -165,9 +204,10 @@ session:
 
 New signals, all in `signal_weights`: `validate:invalid_session_id`,
 `validate:invalid_payload`, `task:no_session`, `task:invalid_scope`,
-`task:already_declared` (each 1.0), and `taint:untrusted_argument` (0.0: it
+`task:already_declared` (each 1.0), `taint:untrusted_argument` (0.0: it
 records findings for the decision log; `tool.rego` decides from
-`input.state.taint`).
+`input.state.taint`), and `outbound:untrusted_link` (0.0, likewise for
+`outbound.rego` and `input.state.outbound`).
 
 ## Server-side trust
 
@@ -213,6 +253,11 @@ State these when citing the layer:
   reachable only through the sidecar.
 - **Tainting covers the value types it extracts.** A person's name, a file
   path, or free text paraphrased from an injection is not tainted.
+- **Reply links are checked by host.** A host the model assembles from text
+  that is not a link ("evil dot example") is not tracked, and data sent to a
+  host the user gave, or through an open redirect on one, is not stopped.
+  `outbound_url_allowlist` narrows the first case. Text in the reply other
+  than links is not checked.
 - **Trusted means trusted.** Output from `trusted_tools` and values in the
   user's prompt or `trusted_values` are never treated as tainted.
 - **Sanitised tool output is redacted whole** when the scanned text is not an
@@ -229,6 +274,7 @@ State these when citing the layer:
 | `sidecar/internal/taint` | Extraction, normalisation, date and IBAN false positives |
 | `sidecar/internal/state` | TTL store, caps, task scope parsing, taint caps and overflow |
 | `sidecar/internal/pipeline/task_scope_test.go`, `taint_flow_test.go`, `tool_result_test.go`, `trust_test.go` | End-to-end runs of the shipped policies |
+| `sidecar/internal/taint/links_test.go`, `sidecar/internal/pipeline/outbound_test.go`, `policies/v1/outbound_test.rego`, `tests/integration/outbound_flow_test.go`, `sdk/python/tests/test_outbound.py` | Reply links: every link form, the shipped policies end to end, and over the wire |
 | `policies/v1/*_test.rego` | Rego unit tests, run under `go test` by `TestRegoPolicyTests` |
 | `tests/integration/session_flow_test.go`, `client_field_forgery_probe_test.go` | Over the wire, against the real sidecar binary |
 | `sdk/python/tests/test_session.py`, `test_tool_result.py` | SDK sessions, scope declaration, tool results, LangGraph node |

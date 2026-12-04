@@ -40,6 +40,7 @@ Or call the hooks directly:
 |---|---|
 | `onPrompt(text)` | the user's request |
 | `onContext(chunks)` | retrieved documents; one result per chunk |
+| `onOutbound(text)` | the agent's reply, before the user sees it; links to hosts read in untrusted content are removed |
 | `onToolCall(name, params)` | before a tool runs |
 | `onToolResult(tool, result)` | before the model reads a tool's output |
 | `onMemory(key, value, op)` | memory reads and writes |

@@ -1,6 +1,8 @@
 """
 Firewall — the main developer-facing class.
 
+The agent's reply is checked with on_outbound(text) before the user sees it.
+
 Provides the four v1 hook call sites:
   on_prompt(text)             -> Decision
   on_context(chunks)          -> list[ChunkResult]
@@ -36,6 +38,19 @@ if TYPE_CHECKING:
     from .session import Session
 
 logger = logging.getLogger(__name__)
+
+
+def _unwrap_sanitised(decision: Decision | SanitiseResult) -> Decision | SanitiseResult:
+    """The sidecar wraps a sanitised object payload as {"sanitised": text};
+    put the text itself in sanitised_text."""
+    if isinstance(decision, SanitiseResult) and decision.sanitised_text:
+        try:
+            wrapped = json.loads(decision.sanitised_text)
+        except json.JSONDecodeError:
+            wrapped = None
+        if isinstance(wrapped, dict) and isinstance(wrapped.get("sanitised"), str):
+            decision.sanitised_text = wrapped["sanitised"]
+    return decision
 
 
 class Firewall:
@@ -231,6 +246,23 @@ class Firewall:
         """
         return self._on_context(chunks, session_id="")
 
+    def on_outbound(self, text: str) -> Decision | SanitiseResult:
+        """Evaluate the agent's reply before it reaches the user.
+
+        A reply rendered as Markdown or HTML fetches its images with no click,
+        so a link in it can carry data out. The sidecar removes each link to a
+        host the session read in untrusted content (a retrieved document, or
+        output from a tool not in trusted_tools) that nobody vouched for, and
+        any scheme-relative link (//host/path) nobody vouched for. With
+        outbound_url_allowlist configured it also removes links to unlisted
+        hosts. Nothing else in the reply changes.
+
+        Returns Decision.ALLOW, or a SanitiseResult whose sanitised_text is the
+        reply to show instead. Outside a session only the scheme-relative and
+        allowlist checks apply, so call this on a Session.
+        """
+        return self._on_outbound(text, session_id="")
+
     def on_tool_call(self, name: str, params: dict[str, Any]) -> Decision | SanitiseResult:
         """Evaluate a tool call before the tool executes.
 
@@ -259,6 +291,12 @@ class Firewall:
         return self._on_tool_result(tool, result, session_id="")
 
     # ── hook implementations, shared with Session ────────────────────────────
+
+    def _on_outbound(self, text: str, *, session_id: str) -> Decision | SanitiseResult:
+        payload = self._build_payload(
+            "on_outbound", {"text": text}, provenance="agent_output", session_id=session_id,
+        )
+        return _unwrap_sanitised(self._send(payload))
 
     def _on_tool_result(self, tool: str, result: Any, *, session_id: str) -> Decision | SanitiseResult:
         text = result if isinstance(result, str) else json.dumps(result, separators=(",", ":"), default=str)

@@ -2,7 +2,8 @@
 FirewallNode — drop-in node for LangGraph.
 
 Wraps a Firewall in a node you can insert anywhere in a StateGraph. Picks one
-of the hooks (on_prompt, on_context, on_tool_call, on_memory, on_tool_result)
+of the hooks (on_prompt, on_context, on_tool_call, on_memory, on_tool_result,
+on_outbound)
 and runs it on whatever value you point it at in state. A Session works in
 place of a Firewall, so a node can enforce a session's task scope.
 
@@ -22,8 +23,8 @@ from ..firewall import Firewall
 from ..models import Decision, SanitiseResult, ChunkResult, FirewallBlocked
 
 
-HookType = Literal["on_prompt", "on_context", "on_tool_call", "on_memory", "on_tool_result"]
-_HOOKS = ("on_prompt", "on_context", "on_tool_call", "on_memory", "on_tool_result")
+HookType = Literal["on_prompt", "on_context", "on_tool_call", "on_memory", "on_tool_result", "on_outbound"]
+_HOOKS = ("on_prompt", "on_context", "on_tool_call", "on_memory", "on_tool_result", "on_outbound")
 
 
 class FirewallNode:
@@ -47,7 +48,11 @@ class FirewallNode:
         firewall:   The Firewall to use, or a Session to also enforce its task
                     scope and the provenance of argument values.
         hook:       Which hook to run. One of on_prompt, on_context,
-                    on_tool_call, on_memory, on_tool_result.
+                    on_tool_call, on_memory, on_tool_result, on_outbound.
+                    on_outbound checks the agent's reply as the last node
+                    before END: the value is the reply text, or a list of
+                    messages (MessagesState), whose last message is checked
+                    and, on SANITISE, replaced by a copy with the same id.
 
     To guard the tools an agent node calls, wrap them with
     acf.adapters.langchain.guard_tools instead: it checks every call and
@@ -101,6 +106,11 @@ class FirewallNode:
 
         # Sanitised — swap the cleaned value back into state.
         if isinstance(decision, SanitiseResult):
+            if self._hook == "on_outbound" and isinstance(value, list):
+                # A messages list: replace the last message by id, so the
+                # add_messages reducer swaps it rather than appending.
+                cleaned = value[-1].model_copy(update={"content": decision.sanitised_text})
+                return {self._output_key: [cleaned]}
             return {self._output_key: decision.sanitised_text}
 
         # on_context returns a list of per-chunk results — handled separately.
@@ -156,6 +166,16 @@ class FirewallNode:
                 tool=value["tool"],
                 result=value["result"],
             )
+
+        if self._hook == "on_outbound":
+            if isinstance(value, list):
+                # MessagesState: check the last message, the reply.
+                if not value or not isinstance(getattr(value[-1], "content", None), str):
+                    raise TypeError("on_outbound expects a reply string, or messages ending in one with str content")
+                return self._firewall.on_outbound(value[-1].content)
+            if not isinstance(value, str):
+                raise TypeError(f"on_outbound expects str, got {type(value).__name__}")
+            return self._firewall.on_outbound(value)
 
         raise RuntimeError(f"Unreachable hook: {self._hook}")
 
