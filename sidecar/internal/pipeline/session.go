@@ -38,6 +38,9 @@ func (s *SessionStage) Run(rc *riskcontext.RiskContext) (hardBlock bool) {
 	if rc.HookType == "on_task" {
 		return s.checkTask(rc)
 	}
+	if rc.HookType == "on_subagent" {
+		return s.checkSubagent(rc)
+	}
 	if rc.SessionID == "" {
 		return false
 	}
@@ -125,6 +128,12 @@ func (s *SessionStage) checkTask(rc *riskcontext.RiskContext) (hardBlock bool) {
 		return true
 	}
 	if sess := s.store.Get(rc.SessionID); sess != nil {
+		if sess.Parent != "" {
+			// A delegated session's scope comes from its parent's
+			// on_subagent, so it cannot be declared or widened here.
+			rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "task:delegated_session"})
+			return true
+		}
 		if sess.Task != nil {
 			rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "task:already_declared"})
 			return true
@@ -134,9 +143,50 @@ func (s *SessionStage) checkTask(rc *riskcontext.RiskContext) (hardBlock bool) {
 	return false
 }
 
+// checkSubagent validates an on_subagent delegation before policy sees it. A
+// delegation comes from a session, must parse, must name a new child session,
+// and may not bound an argument its parent already bounds. Policy then decides
+// whether the sub-agent and its tools are permitted, reading the parent's
+// state.
+func (s *SessionStage) checkSubagent(rc *riskcontext.RiskContext) (hardBlock bool) {
+	if rc.SessionID == "" {
+		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "subagent:no_session"})
+		return true
+	}
+	if !sessionIDPattern.MatchString(rc.SessionID) {
+		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "validate:invalid_session_id"})
+		return true
+	}
+	d, err := state.ParseDelegation(rc.Payload)
+	if err != nil || d.ChildSessionID == rc.SessionID {
+		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "subagent:invalid_payload"})
+		return true
+	}
+	parent := s.store.Get(rc.SessionID)
+	var parentTask *state.TaskScope
+	if parent != nil {
+		parentTask = parent.Task
+	}
+	if _, err := state.ChildScope(parentTask, d); err != nil {
+		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "subagent:invalid_payload"})
+		return true
+	}
+	if s.store.Get(d.ChildSessionID) != nil {
+		// Delegating into an existing session would mix the parent's taint
+		// into someone else's state, or reset a child that already ran.
+		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "subagent:session_exists"})
+		return true
+	}
+	if parent != nil {
+		rc.State = parent.View()
+	}
+	return false
+}
+
 // Record updates the session after a decision. The pipeline calls it once per
 // request that reached policy evaluation. An allowed on_task stores the scope;
-// if two declarations race, the first to be recorded wins.
+// if two declarations race, the first to be recorded wins. An allowed
+// on_subagent also creates the child session.
 func (s *SessionStage) Record(rc *riskcontext.RiskContext, d byte) {
 	if rc.SessionID == "" || !sessionIDPattern.MatchString(rc.SessionID) {
 		return
@@ -162,11 +212,24 @@ func (s *SessionStage) Record(rc *riskcontext.RiskContext, d byte) {
 				}
 			}
 		case "on_prompt":
-			// The user's own request: values in it are the user's to direct.
-			if text, ok := rc.Payload.(string); ok {
+			text, ok := rc.Payload.(string)
+			if !ok {
+				break
+			}
+			if sess.Parent != "" {
+				// In a delegated session the prompt was written by the
+				// delegating agent, not typed by a user, so it vouches for
+				// nothing. Its values are untrusted unless the parent
+				// vouched for them (inherited into Trusted).
+				src := state.TaintSource{Hook: "on_prompt"}
 				for _, tok := range taint.Extract(text) {
-					sess.AddTrusted(tok.Key())
+					sess.AddUntrusted(tok.Key(), src)
 				}
+				break
+			}
+			// The user's own request: values in it are the user's to direct.
+			for _, tok := range taint.Extract(text) {
+				sess.AddTrusted(tok.Key())
 			}
 		case "on_context", "on_tool_result":
 			// Content the agent is about to read. A SANITISE is recorded too:
@@ -177,6 +240,40 @@ func (s *SessionStage) Record(rc *riskcontext.RiskContext, d byte) {
 			for _, tok := range taint.Extract(text) {
 				sess.AddUntrusted(tok.Key(), src)
 			}
+		}
+	})
+	if rc.HookType == "on_subagent" && d == decision.Allow {
+		s.delegate(rc)
+	}
+}
+
+// delegate creates the child session of an allowed on_subagent request from a
+// snapshot of the parent taken after the request was counted. The child is
+// written only if nothing has been recorded under its ID: if two requests race
+// for one child ID, the first wins and the other changes nothing.
+func (s *SessionStage) delegate(rc *riskcontext.RiskContext) {
+	d, err := state.ParseDelegation(rc.Payload)
+	if err != nil {
+		return
+	}
+	parent := s.store.Get(rc.SessionID)
+	if parent == nil {
+		// The store keeps no state (the stateless store), so there is no
+		// session to derive a child from.
+		return
+	}
+	scope, err := state.ChildScope(parent.Task, d)
+	if err != nil {
+		return
+	}
+	tokens := taint.Extract(d.Task)
+	keys := make([]string, len(tokens))
+	for i, tok := range tokens {
+		keys[i] = tok.Key()
+	}
+	s.store.Update(d.ChildSessionID, func(child *state.Session) {
+		if child.Fresh() {
+			child.Inherit(parent, scope, keys)
 		}
 	})
 }

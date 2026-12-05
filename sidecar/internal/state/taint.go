@@ -10,7 +10,9 @@ const (
 
 // TaintSource says where the agent read an untrusted value.
 type TaintSource struct {
-	// Hook is "on_context" or "on_tool_result".
+	// Hook is "on_context" or "on_tool_result"; "on_subagent" for a value
+	// that first appeared in a delegated task; "on_prompt" for a value in a
+	// delegated session's prompt.
 	Hook string
 	// Tool names the tool for on_tool_result, and is empty otherwise.
 	Tool string

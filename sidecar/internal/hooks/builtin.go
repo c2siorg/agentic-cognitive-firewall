@@ -23,6 +23,25 @@ func init() {
 		Name: "on_tool_result", Policy: "acf.policy.tool_result", Provenance: "tool_output",
 		Input: toolResultInput, Validate: validateToolResult,
 	})
+	// on_subagent hands a task to a sub-agent in a new child session. The
+	// task text is usually written by the model, hence agent provenance. The
+	// session stage validates the delegation and creates the child.
+	Register(Hook{Name: "on_subagent", Policy: "acf.policy.subagent", Provenance: "agent", Input: subagentInput})
+}
+
+// subagentInput exposes the sub-agent's name and, when the delegation narrows
+// the child's tools, the tools it asks for. The parent's scope is in
+// input.state.task.
+func subagentInput(rc *riskcontext.RiskContext, input map[string]any) {
+	m, ok := payloadMap(rc)
+	if !ok {
+		return
+	}
+	sub := map[string]any{"agent": m["agent"]}
+	if scope, ok := m["scope"].(map[string]any); ok {
+		sub["allowed_tools"] = scope["allowed_tools"]
+	}
+	input["subagent"] = sub
 }
 
 func toolResultInput(rc *riskcontext.RiskContext, input map[string]any) {

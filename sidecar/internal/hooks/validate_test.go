@@ -23,7 +23,7 @@ func TestToolResultValidator(t *testing.T) {
 }
 
 func TestOnlyHooksThatNeedItHaveAValidator(t *testing.T) {
-	for _, name := range []string{"on_prompt", "on_context", "on_tool_call", "on_memory", "on_task"} {
+	for _, name := range []string{"on_prompt", "on_context", "on_tool_call", "on_memory", "on_task", "on_subagent"} {
 		if h, _ := Lookup(name); h.Validate != nil {
 			t.Errorf("%s has a validator; its payload checks live elsewhere", name)
 		}
