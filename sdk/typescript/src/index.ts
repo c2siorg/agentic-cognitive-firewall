@@ -19,6 +19,7 @@ export {
   type HookResult,
   type SanitiseResult,
   type TaskScope,
+  type SubagentScope,
 } from "./models";
 export { firewallNode, type NodeHook } from "./adapters/langgraph";
 export { guardTool, BLOCKED_CALL, WITHHELD_RESULT, type GuardToolOptions } from "./adapters/tools";

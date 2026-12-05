@@ -47,6 +47,9 @@ consequential_tools:      # tools whose arguments must not carry values the agen
 sensitive_params: {}      # per tool, the arguments tainting checks, e.g. {send_money: [recipient]};
                           # a tool with no entry has every argument checked
 
+# subagent_allowlist: [payments]  # sub-agents a session may delegate to (on_subagent);
+                                  # omit the key = allow any; [] = allow none
+
 signal_weights:          # per-signal contribution to risk score
   # integrity
   hmac_invalid: 1.0           # always hard block
@@ -62,6 +65,11 @@ signal_weights:          # per-signal contribution to risk score
   task:no_session: 1.0          # a scope must belong to a session
   task:invalid_scope: 1.0       # the declaration does not parse
   task:already_declared: 1.0    # a session's scope is set once
+  task:delegated_session: 1.0   # a delegated session's scope comes from on_subagent
+
+  subagent:no_session: 1.0      # a delegation must come from a session
+  subagent:invalid_payload: 1.0 # the delegation does not parse, or bounds an argument its parent bounds
+  subagent:session_exists: 1.0  # the child session must be new
 
   # argument tainting (emitted by the session stage on on_tool_call)
   taint:untrusted_argument: 0.0   # informational: tool.rego decides from input.state.taint,

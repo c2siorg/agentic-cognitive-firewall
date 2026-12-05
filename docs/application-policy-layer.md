@@ -6,7 +6,8 @@ user or developer vouches for, and which tools' output it controls. The sidecar
 enforces that per session, at every enforcement point, whatever model runs the
 agent.
 
-It rests on four mechanisms, each described below:
+It rests on four mechanisms, each described below, and carries them into
+sub-agents:
 
 | Mechanism | Stops | Configured by |
 |---|---|---|
@@ -14,6 +15,7 @@ It rests on four mechanisms, each described below:
 | **Task scope** | Tools the task never needed; arguments outside declared bounds | `allowed_tools`, `tool_constraints` on `Firewall.session()` |
 | **Tool output screening** | Injected instructions in tool output, told apart by the producing tool | `on_tool_result`; `trusted_tools` in `policy_config.yaml` |
 | **Argument tainting** | A legitimate tool called with the attacker's arguments, e.g. `send_email` to an address an injected page planted | `consequential_tools`, `sensitive_params`, `trusted_tools` in `policy_config.yaml`; `trusted_values` on `Firewall.session()` |
+| **Sub-agents** | A delegated task that launders a value the parent read, or a sub-agent with more tools than its parent | `Session.subagent()`; `subagent_allowlist` in `policy_config.yaml` |
 
 The sidecar also no longer accepts the trust-relevant fields a client sends:
 see [Server-side trust](#server-side-trust).
@@ -131,6 +133,7 @@ ways matches.
 | `on_prompt` | trusted: the user's own request |
 | `on_task` `trusted_values` | trusted |
 | `on_context`, `on_tool_result` | untrusted, tagged with the hook and producing tool. SANITISE is recorded too, since over-tainting can only block more |
+| `on_prompt` in a sub-agent's session | untrusted (hook `on_prompt`): a delegating agent wrote it, not a user |
 | anything BLOCKed | nothing: the agent never saw blocked content, and values in a blocked request are never trusted |
 
 A trusted value is never tainted. Each session tracks at most 4096 untrusted and
@@ -144,6 +147,55 @@ untrusted: a retrieved document, an overflow, or output from a tool not in
 `trusted_tools`. So a payment API's own output can flow into a payment, while
 the same IBAN read on a web page cannot.
 
+## Sub-agents
+
+An agent that hands work to a sub-agent needs the sub-agent to run with fewer
+tools, and to remember which values came from untrusted content. Without
+help, the ways to wire it lose one or the other:
+
+- A separate session for the sub-agent has read nothing, so a value the
+  orchestrator read in a document is neither trusted nor untrusted there, and
+  a payment to it is allowed.
+- Starting the sub-agent with `on_prompt(task)` marks every value in the task
+  as the user's, though the orchestrator's model wrote the task.
+- Reusing the orchestrator's session keeps the taint, but gives the sub-agent
+  every tool the orchestrator has.
+
+`Session.subagent()` sends `on_subagent` from the orchestrator's session and
+returns the child session the sub-agent's hook calls use:
+
+```python
+with firewall.session(allowed_tools=["read_file", "send_money"]) as s:
+    s.on_prompt(request)
+    s.on_tool_result("read_file", bill)               # its accounts become untrusted
+    child = s.subagent("payments", task, allowed_tools=["send_money"])
+    child.on_tool_call("send_money", {"recipient": account_from_bill})   # BLOCK
+    s.on_tool_result("payments", reply)               # the reply, back in the parent
+```
+
+The payload is `{"agent", "task", "child_session_id", "scope"?}`. The session
+stage checks it comes from a session, parses, names a new child session, and
+does not bound an argument the parent already bounds. `subagent.rego` then
+blocks a sub-agent missing from `subagent_allowlist` (when set), a child scope
+with a tool outside the parent's scope or the global allowlist, and a task
+carrying an injection signal or a score of 0.4 or more.
+
+When the delegation is allowed, the recorder creates the child session:
+
+| The child gets | From |
+|---|---|
+| Untrusted values, with their sources | the parent; `trusted_tools` still applies to them |
+| Trusted values | the parent |
+| Untrusted values (source `on_subagent`) | values in the task the parent neither read nor vouched for |
+| Its scope | the delegation's tools, with the parent's argument bounds for them; or the parent's scope when none is given |
+| A taint overflow | the parent, so the child fails closed too |
+
+A child session cannot declare its own scope (`task:delegated_session`), cannot
+be given `trusted_values`, and its `on_prompt` vouches for nothing. A child can
+delegate further, within its own scope. The sub-agent's reply should come back
+to the parent through `on_tool_result`, where its values become untrusted; do
+not list sub-agents in `trusted_tools`.
+
 ## Configuration
 
 `policies/v1/data/policy_config.yaml` (hot-reloaded):
@@ -154,6 +206,7 @@ the same IBAN read on a web page cannot.
 | `consequential_tools` | Tools whose arguments must not carry untrusted values. Omit the key to treat every tool as consequential; `[]` switches tainting off | typical names: `send_email`, `send_money`, `share_file`, `execute_command`, ... (adapt to your tools) |
 | `sensitive_params` | Per tool, the arguments tainting checks, e.g. `{send_money: [recipient]}`; a tool with no entry has every argument checked | `{}` |
 | `tool_allowlist` | The global allowlist a task scope must stay within | as before |
+| `subagent_allowlist` | Sub-agents a session may delegate to. Omit the key to allow any; `[]` allows none | omitted |
 
 `config/sidecar.yaml`:
 
@@ -165,9 +218,10 @@ session:
 
 New signals, all in `signal_weights`: `validate:invalid_session_id`,
 `validate:invalid_payload`, `task:no_session`, `task:invalid_scope`,
-`task:already_declared` (each 1.0), and `taint:untrusted_argument` (0.0: it
-records findings for the decision log; `tool.rego` decides from
-`input.state.taint`).
+`task:already_declared`, `task:delegated_session`, `subagent:no_session`,
+`subagent:invalid_payload`, `subagent:session_exists` (each 1.0), and
+`taint:untrusted_argument` (0.0: it records findings for the decision log;
+`tool.rego` decides from `input.state.taint`).
 
 ## Server-side trust
 
@@ -193,9 +247,10 @@ the wire.
 ```
 validate ─▶ session ─▶ normalise ─▶ scan ─▶ aggregate ─▶ OPA ─▶ record
    │           │                                                   │
-   │           └─ loads input.state, computes taint findings       └─ stores scope,
-   └─ assigns provenance, sets client fields aside,                   trusted and
-      checks the hook's payload shape                                 untrusted values
+   │           └─ loads input.state, computes taint findings,      └─ stores scope,
+   │              checks on_task and on_subagent                      trusted and
+   └─ assigns provenance, sets client fields aside,                   untrusted values;
+      checks the hook's payload shape                                 creates a child
 ```
 
 Hooks are registered in `sidecar/internal/hooks`: each entry names its Rego
@@ -227,8 +282,8 @@ State these when citing the layer:
 | Where | What |
 |---|---|
 | `sidecar/internal/taint` | Extraction, normalisation, date and IBAN false positives |
-| `sidecar/internal/state` | TTL store, caps, task scope parsing, taint caps and overflow |
-| `sidecar/internal/pipeline/task_scope_test.go`, `taint_flow_test.go`, `tool_result_test.go`, `trust_test.go` | End-to-end runs of the shipped policies |
+| `sidecar/internal/state` | TTL store, caps, task scope parsing, taint caps and overflow, delegation parsing and inheritance |
+| `sidecar/internal/pipeline/task_scope_test.go`, `taint_flow_test.go`, `tool_result_test.go`, `trust_test.go`, `subagent_test.go` | End-to-end runs of the shipped policies |
 | `policies/v1/*_test.rego` | Rego unit tests, run under `go test` by `TestRegoPolicyTests` |
 | `tests/integration/session_flow_test.go`, `client_field_forgery_probe_test.go` | Over the wire, against the real sidecar binary |
-| `sdk/python/tests/test_session.py`, `test_tool_result.py` | SDK sessions, scope declaration, tool results, LangGraph node |
+| `sdk/python/tests/test_session.py`, `test_tool_result.py` | SDK sessions, scope declaration, delegation, tool results, LangGraph node |

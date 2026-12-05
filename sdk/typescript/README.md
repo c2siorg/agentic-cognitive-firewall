@@ -44,6 +44,7 @@ Or call the hooks directly:
 | `onToolResult(tool, result)` | before the model reads a tool's output |
 | `onMemory(key, value, op)` | memory reads and writes |
 | `session(scope?)` | start a session; with a scope, the sidecar enforces it |
+| `session.subagent(agent, task, scope?)` | hand a task to a sub-agent; returns the child session, which keeps this session's untrusted and trusted values and can only narrow its scope. Throws `FirewallBlocked` if the delegation is blocked |
 
 Each hook resolves to `Decision.ALLOW`, `Decision.BLOCK`, or a `SanitiseResult`
 whose `sanitisedText` replaces the input (`isSanitised(result)` tells them apart).

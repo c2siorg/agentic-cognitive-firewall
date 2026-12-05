@@ -283,6 +283,10 @@ class Firewall:
         payload = self._build_payload("on_task", scope, provenance="developer", session_id=session_id)
         return self._send(payload)
 
+    def _on_subagent(self, delegation: dict[str, Any], *, session_id: str) -> Decision | SanitiseResult:
+        payload = self._build_payload("on_subagent", delegation, provenance="agent", session_id=session_id)
+        return self._send(payload)
+
     def _on_prompt(self, text: str, *, session_id: str) -> Decision | SanitiseResult:
         payload = self._build_payload("on_prompt", text, provenance="user", session_id=session_id)
         return self._send(payload)
@@ -376,6 +380,7 @@ class Firewall:
             "on_tool_call":   InputType.TOOL_CALL,
             "on_memory":      InputType.MEMORY_WRITE,
             "on_tool_result": InputType.TOOL_OUTPUT,
+            "on_subagent":    InputType.PROMPT,
         }
         input_type = hook_to_input_type.get(hook_type, InputType.PROMPT)
 
@@ -415,6 +420,7 @@ class Firewall:
         on_tool_call: content is {"name", "params"} — scan params as JSON
         on_memory:    content is {"key", "value", "op"} — scan the value
         on_tool_result: content is {"tool", "result"} — scan the result
+        on_subagent:  content is a delegation — scan the task
         on_task:      content is a scope declaration — nothing to scan
         """
         if isinstance(content, str):
@@ -434,6 +440,10 @@ class Firewall:
                 result = content.get("result")
                 if isinstance(result, str) and result:
                     return result
+            if hook_type == "on_subagent":
+                task = content.get("task")
+                if isinstance(task, str) and task:
+                    return task
         return ""
 
     def _send(self, payload: bytes) -> Decision | SanitiseResult:

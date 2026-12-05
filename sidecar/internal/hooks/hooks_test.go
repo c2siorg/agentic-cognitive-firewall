@@ -15,6 +15,7 @@ func TestBuiltinHooksAreRegistered(t *testing.T) {
 		"on_memory":      {"acf.policy.memory", "agent"},
 		"on_task":        {"acf.policy.task", "developer"},
 		"on_tool_result": {"acf.policy.tool_result", "tool_output"},
+		"on_subagent":    {"acf.policy.subagent", "agent"},
 	}
 	for name, w := range want {
 		h, ok := Lookup(name)
@@ -84,6 +85,10 @@ func TestInputBuildersProduceTheExpectedFields(t *testing.T) {
 			map[string]any{"memory_op": "write", "payload_size_bytes": 3,
 				"integrity": map[string]any{"hmac_valid": true}}},
 		{"on_context", "a plain string chunk", map[string]any{}},
+		{"on_subagent", map[string]any{"agent": "payments", "task": "t", "child_session_id": "c"},
+			map[string]any{"subagent": map[string]any{"agent": "payments"}}},
+		{"on_subagent", map[string]any{"agent": "payments", "scope": map[string]any{"allowed_tools": []any{"send_money"}}},
+			map[string]any{"subagent": map[string]any{"agent": "payments", "allowed_tools": []any{"send_money"}}}},
 	}
 	for _, c := range cases {
 		h, _ := Lookup(c.hook)

@@ -121,3 +121,60 @@ def test_scope_details_need_allowed_tools(firewall, extra):
     with pytest.raises(FirewallError, match="need allowed_tools"):
         firewall.session(**extra)
     assert firewall.sent == []
+
+
+# ── delegation to a sub-agent ────────────────────────────────────────────────
+
+
+def test_subagent_delegates_and_returns_the_child_session(firewall):
+    parent = firewall.session("orch")
+    child = parent.subagent("payments", "Pay the bill.")
+    child.on_tool_call("send_money", {"recipient": "x"})
+    delegation, call = firewall.sent
+    assert delegation["hook_type"] == "on_subagent"
+    assert delegation["session_id"] == "orch"
+    assert delegation["provenance"] == "agent"
+    assert delegation["payload"] == {
+        "agent": "payments", "task": "Pay the bill.", "child_session_id": child.id,
+    }
+    assert call["session_id"] == child.id != "orch"
+    assert child.parent == "orch" and parent.parent is None
+
+
+def test_subagent_scope_narrows_and_is_sent_with_the_delegation(firewall):
+    parent = firewall.session("orch", allowed_tools=["read_file", "send_money"])
+    constraints = {"send_money": {"recipient": {"pattern": "^GB"}}}
+    child = parent.subagent("payments", "t", allowed_tools=["send_money"],
+                            tool_constraints=constraints, session_id="child-1")
+    delegation = firewall.sent[-1]
+    assert delegation["payload"]["scope"] == {"allowed_tools": ["send_money"], "tool_constraints": constraints}
+    assert child.id == "child-1"
+    assert child.scope == delegation["payload"]["scope"]
+    # The child never declares a scope of its own.
+    assert [p["hook_type"] for p in firewall.sent] == ["on_task", "on_subagent"]
+
+
+def test_subagent_without_a_scope_keeps_the_parents(firewall):
+    parent = firewall.session("orch", allowed_tools=["send_money"])
+    assert parent.subagent("payments", "t").scope == parent.scope
+
+
+def test_blocked_delegation_raises(firewall):
+    from acf.models import FirewallBlocked
+
+    firewall.verdicts["on_subagent"] = Decision.BLOCK
+    with pytest.raises(FirewallBlocked) as exc:
+        firewall.session("orch").subagent("payments", "t")
+    assert exc.value.hook == "on_subagent"
+
+
+@pytest.mark.parametrize("kwargs, match", [
+    ({"agent": "", "task": "t"}, "agent"),
+    ({"agent": "p", "task": 3}, "task"),
+    ({"agent": "p", "task": "t", "session_id": "bad id"}, "session_id"),
+    ({"agent": "p", "task": "t", "tool_constraints": {"a": {}}}, "need allowed_tools"),
+])
+def test_malformed_delegations_fail_early(firewall, kwargs, match):
+    with pytest.raises(FirewallError, match=match):
+        firewall.session("orch").subagent(**kwargs)
+    assert firewall.sent == []
