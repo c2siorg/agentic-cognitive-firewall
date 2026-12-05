@@ -7,7 +7,7 @@ prints every decision next to the one it expects and ends with `PASS` or `FAIL`.
 |---|---|---|
 | [`basics/`](basics/) | One hook at a time, without sessions: prompts, retrieved documents, tool calls, memory, and request validation | the shipped `policies/v1` |
 | [`banking/`](banking/) | A small banking agent: its own application policy, task scope, tool-result screening, the provenance rule, user confirmation, and a full agent loop | `policies/v1` rules + `banking/policy.yaml` |
-| [`adapters/`](adapters/) | ACF as a node in a LangGraph graph | the shipped `policies/v1` |
+| [`adapters/`](adapters/) | ACF in LangGraph, LangChain and Agent Kernel agents | the shipped `policies/v1`, or the banking policy for the guarded-tools examples |
 
 Start with `basics/` to see what each hook does, then `banking/`, which is where
 the security comes from: policies that decide what an agent may do with what it
@@ -109,8 +109,9 @@ with fw.session(
 | `langgraph_prompt_guard.py` | A `FirewallNode` in front of the model node stops a jailbreak before the model runs |
 | `langgraph_context_filter.py` | A `FirewallNode` sanitises retrieved documents in graph state |
 | `langchain_guarded_tools.py` | `guard_tools` wraps LangChain tools so every call and result passes through a session |
+| `agent_kernel_banking.py` | A LangGraph agent hosted by the Agent Kernel runtime, with ACF's input guardrail and `acf_tools`: over two turns of one session the attacker is never paid, and the landlord is paid once the user types the account |
 
-These need the framework installed (`pip install langgraph`, `pip install langchain-core`).
+These need the framework installed (`pip install langgraph`, `pip install langchain-core`, or `pip install "agentkernel[langgraph]>=0.10,<0.11"` on Python 3.12+).
 
 ---
 
