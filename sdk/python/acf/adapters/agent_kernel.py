@@ -1,147 +1,427 @@
 """
-Agent Kernel guardrail adapter for ACF.
+Agent Kernel adapter: guard an Agent Kernel agent's prompts and tools with ACF.
 
-Integrates the ACF firewall as an InputGuardrail in Agent Kernel's guardrail
-system. Sits alongside OpenAI and Bedrock as a guardrail option — but runs
-locally, deterministically, with no API calls.
+Agent Kernel runs agents written for several frameworks (OpenAI Agents,
+LangGraph, CrewAI, Google ADK, PydanticAI, smolagents and others) behind one
+runtime. This adapter plugs ACF into the two places that runtime offers:
 
-Usage in Agent Kernel config:
+- ``ACFInputGuardrail`` is an Agent Kernel input guardrail. It runs
+  ``on_prompt`` on every text request, and on the words a human types when
+  answering a paused run, before the agent sees them.
+- ``acf_tools`` wraps plain tool functions before they are bound with a
+  framework's ``ToolBuilder``. Each call runs ``on_tool_call`` before the tool
+  and ``on_tool_result`` after it, so a blocked call never runs and the agent
+  only reads screened output. One wrapper covers every framework, because every
+  Agent Kernel runner sets the ``ToolContext`` the wrapper reads.
 
-    guardrails:
+Both use one ACF session per Agent Kernel session. The ACF session ID is kept
+in the Agent Kernel session's non-volatile cache, so a value the agent read in
+one turn is still untrusted in the next, and a task scope is declared once, on
+the session's first checked request.
+
+Enable the guardrail in Agent Kernel's config::
+
+    guardrail:
       input:
-        provider: acf
+        enabled: true
+        type: acf.adapters.agent_kernel.ACFInputGuardrail
 
-Or programmatically:
+and wrap the tools before binding them::
 
-    from acf.adapters.agent_kernel import ACFInputGuardrail
+    from agentkernel.openai import OpenAIToolBuilder
+    from acf.adapters.agent_kernel import acf_tools, configure
 
-    input_guard = ACFInputGuardrail(firewall=fw)
+    configure(scope=lambda session, agent: {"allowed_tools": ["read_file", "send_money"]})
+    tools = OpenAIToolBuilder.bind(acf_tools([read_file, send_money]))
 
-Output guardrails are deliberately not provided yet. Checking agent replies
-needs the on_outbound hook, which is v2. Routing replies through on_prompt
-looks like it works but stamps them provenance="user", so agent output is
-scored at full user trust against prompt.rego's inbound rules — which blocks
-the agent's own refusal messages ("I can't help with that. Asking me to
-ignore previous instructions..."). ACFOutputGuardrail will return here once
-on_outbound exists.
+``configure`` sets the Firewall and the task scope the guardrail and the tools
+share. Without it they use ``Firewall()`` (``ACF_HMAC_KEY`` and
+``ACF_SOCKET_PATH`` from the environment) and declare no task scope.
+
+Output guardrails are not provided: checking agent replies needs the
+on_outbound hook. Routing replies through on_prompt would score the agent's
+own output as user input.
+
+Agent Kernel is not a dependency of the SDK. This module imports without it;
+using the guardrail or the tools needs it installed
+(``pip install acf-sdk[agentkernel]``).
 """
 from __future__ import annotations
 
+import asyncio
+import functools
+import inspect
+import json
 import logging
-from typing import List, Optional, Union
+import threading
+from typing import Any, Callable, Iterable, Optional
 
 from ..firewall import Firewall
+from ..models import Decision, FirewallBlocked, FirewallError, SanitiseResult
 from ..session import Session as ACFSession
-from ..models import Decision, SanitiseResult, FirewallError
+from .langchain import BLOCKED_CALL, WITHHELD_RESULT
 
 logger = logging.getLogger(__name__)
 
 try:
-    from agentkernel.guardrail.guardrail import (
-        GuardrailAction,
-        GuardrailResult,
-        InputGuardrail,
-        InputGuardrailFactory,
+    from agentkernel.core.model import (
+        AgentReplyText,
+        AgentRequestText,
+        AgentResumeRequestAny,
     )
-    from agentkernel.core.model import AgentRequestText
-    from agentkernel.core.base import Agent, Session
+    from agentkernel.core.tool import ToolContext
+    from agentkernel.guardrail.guardrail import InputGuardrail
 
     _AK_AVAILABLE = True
 except ImportError:
     _AK_AVAILABLE = False
 
+BLOCKED_REQUEST = "This request was blocked by policy."
+FIREWALL_UNAVAILABLE = "This request could not be checked, so it was not run."
 
-def _check_ak():
+# The key under which an Agent Kernel session keeps its ACF session ID.
+SESSION_KEY = "acf.session_id"
+
+ScopeFactory = Callable[[Any, Any], Optional[dict]]
+
+
+def _check_ak() -> None:
     if not _AK_AVAILABLE:
         raise ImportError(
-            "Agent Kernel is not installed. Install with: pip install acf-sdk[agentkernel]"
+            "acf.adapters.agent_kernel needs Agent Kernel: pip install acf-sdk[agentkernel]"
         )
+
+
+class ACFSessions:
+    """Maps Agent Kernel sessions to ACF sessions.
+
+    The guardrail and the tool wrapper both look the ACF session up here, so
+    the prompt and the tool calls of one Agent Kernel session are evaluated as
+    one ACF session.
+
+    Args:
+        firewall: The Firewall to use. Defaults to ``Firewall()``, created on
+            first use.
+        scope: Optional ``(ak_session, agent) -> dict | None``. The dict holds
+            the keyword arguments of ``Firewall.session`` (``allowed_tools``,
+            ``trusted_values``, ``tool_constraints``) and is declared once, when
+            the ACF session is created. ``agent_tool_scope`` builds one from the
+            agent's tools.
+    """
+
+    def __init__(self, firewall: Firewall | None = None, *, scope: ScopeFactory | None = None):
+        self._firewall = firewall
+        self._scope = scope
+        self._lock = threading.Lock()
+
+    @property
+    def firewall(self) -> Firewall:
+        with self._lock:
+            if self._firewall is None:
+                self._firewall = Firewall()
+            return self._firewall
+
+    def get(self, ak_session: Any, agent: Any = None) -> ACFSession:
+        """The ACF session for an Agent Kernel session, created on first use.
+
+        Raises:
+            FirewallError: If the sidecar rejects the task scope.
+        """
+        cache = ak_session.get_non_volatile_cache()
+        sid = cache.get(SESSION_KEY)
+        if sid:
+            # Already created, maybe by another process: the scope was declared
+            # then, and a session's scope is declared only once.
+            return ACFSession(self.firewall, sid)
+        kwargs = (self._scope(ak_session, agent) if self._scope is not None else None) or {}
+        session = self.firewall.session(**kwargs)
+        cache.set(SESSION_KEY, session.id)
+        return session
+
+
+class _OneSession(ACFSessions):
+    """Every Agent Kernel session checked in one given ACF session."""
+
+    def __init__(self, session: ACFSession):
+        super().__init__()
+        self._session = session
+
+    def get(self, ak_session: Any, agent: Any = None) -> ACFSession:
+        return self._session
+
+
+_default_sessions: ACFSessions | None = None
+_default_lock = threading.Lock()
+
+
+def configure(firewall: Firewall | None = None, *, scope: ScopeFactory | None = None) -> ACFSessions:
+    """Set the Firewall and task scope that ``ACFInputGuardrail`` and
+    ``acf_tools`` use by default.
+
+    Call it once, before the first request, when the guardrail is created from
+    Agent Kernel's config (which creates it with no arguments).
+    """
+    global _default_sessions
+    with _default_lock:
+        _default_sessions = ACFSessions(firewall, scope=scope)
+        return _default_sessions
+
+
+def default_sessions() -> ACFSessions:
+    """The ``ACFSessions`` set by ``configure``, or one with the defaults."""
+    global _default_sessions
+    with _default_lock:
+        if _default_sessions is None:
+            _default_sessions = ACFSessions()
+        return _default_sessions
+
+
+def agent_tool_scope(ak_session: Any, agent: Any) -> dict | None:
+    """A scope factory: the tools the run may call.
+
+    Uses the tools Agent Kernel's access gate allows for the run when the run is
+    gated, otherwise every tool the agent has. Every tool must be in the
+    sidecar's global allowlist, or the sidecar rejects the scope.
+    """
+    tool_filter = ak_session.get_tool_filter() if hasattr(ak_session, "get_tool_filter") else None
+    if tool_filter is not None:
+        return {"allowed_tools": sorted(tool_filter.allowed)}
+    if agent is not None:
+        return {"allowed_tools": list(agent.get_tool_names())}
+    return None
+
+
+def _unwrap(result: SanitiseResult) -> str | None:
+    """The text a SANITISE asks to use instead.
+
+    The sidecar sends a sanitised string payload JSON-encoded, so a sanitised
+    prompt arrives in quotes.
+    """
+    text = result.sanitised_text
+    if text is None:
+        return None
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    return decoded if isinstance(decoded, str) else text
 
 
 class ACFInputGuardrail(InputGuardrail if _AK_AVAILABLE else object):
-    """ACF firewall as an Agent Kernel input guardrail.
+    """ACF as an Agent Kernel input guardrail.
 
-    Runs fw.on_prompt() on every incoming request. Maps ACF decisions to
-    Agent Kernel's GuardrailAction:
-        Decision.ALLOW    -> GuardrailAction.ALLOW
-        Decision.BLOCK    -> GuardrailAction.BLOCK
-        SanitiseResult    -> GuardrailAction.OVERRIDE (cleaned text)
+    Runs ``on_prompt`` on each text request and on the human's words in a
+    resume request (a decision's message and the strings in its payload):
 
-    Every request in the batch is screened. A BLOCK anywhere in the batch
-    rejects the whole batch; otherwise any sanitised requests have their
-    prompt rewritten in place before ALLOW/OVERRIDE is returned.
+    - ALLOW leaves the request as it is;
+    - SANITISE replaces the text with the sidecar's cleaned version;
+    - BLOCK stops the run with a refusal reply, whatever the other requests in
+      the batch say.
 
-    Pass a Session as ``firewall`` to screen requests within one agent run:
-    the values in the user's request are then recorded as trusted, so the
-    session's provenance rule can tell them from values the agent reads later.
+    If the sidecar cannot be reached, or a sanitised text cannot be decoded,
+    the run is stopped: the guardrail fails closed.
+
+    Args:
+        sessions: Where to find the ACF session. Defaults to the one set by
+            ``configure``.
+        firewall: Instead of ``sessions``: a ``Firewall``, to map sessions with
+            it and no task scope, or an ACF ``Session``, to check every request
+            in that one session.
+        refusal: The reply sent when a request is blocked.
     """
 
-    def __init__(self, firewall: Optional[Union[Firewall, ACFSession]] = None, **kwargs):
-        _check_ak()
-        super().__init__(**kwargs)
-        self._firewall = firewall or Firewall()
-
-    def validate(
+    def __init__(
         self,
-        agent: Agent,
-        session: Session,
-        requests: List[AgentRequestText],
-    ) -> GuardrailResult:
-        """Check every request through the ACF firewall."""
-        sanitised: List[str] = []
+        sessions: ACFSessions | None = None,
+        *,
+        firewall: Firewall | ACFSession | None = None,
+        refusal: str = BLOCKED_REQUEST,
+    ):
+        _check_ak()
+        super().__init__()
+        if sessions is not None and firewall is not None:
+            raise ValueError("pass sessions or firewall, not both")
+        if isinstance(firewall, ACFSession):
+            sessions = _OneSession(firewall)
+        elif firewall is not None:
+            sessions = ACFSessions(firewall)
+        self._sessions = sessions
+        self._refusal = refusal
 
-        for request in requests:
-            text = getattr(request, "prompt", None)
-            if not text or not isinstance(text, str):
-                continue
+    def name(self) -> str:
+        return "ACFInputGuardrail"
 
-            try:
-                result = self._firewall.on_prompt(text)
-            except FirewallError as e:
-                logger.warning("acf-sdk: guardrail error on input: %s", e)
-                # Fail-closed: block on firewall errors.
-                return GuardrailResult(
-                    action=GuardrailAction.BLOCK,
-                    message=f"ACF firewall error: {e}",
-                )
+    async def on_run(self, session: Any, agent: Any, requests: list) -> Any:
+        try:
+            refusal = await asyncio.to_thread(self._screen, session, agent, requests)
+        except FirewallError as exc:
+            logger.warning("acf-sdk: input guardrail could not check the request: %s", exc)
+            refusal = FIREWALL_UNAVAILABLE
+        if refusal is None:
+            return requests
+        return AgentReplyText(response=refusal, prompt=_prompt_text(requests))
 
-            # A block rejects the whole batch, so there is nothing left to
-            # screen — the remaining requests never reach the agent.
+    def _screen(self, session: Any, agent: Any, requests: list) -> str | None:
+        """Check every request in place. None if the run may go on, otherwise
+        the reply to stop it with."""
+        guard = (self._sessions or default_sessions()).get(session, agent)
+
+        def check(text: str) -> str | None:
+            result = guard.on_prompt(text)
             if result == Decision.BLOCK:
-                return GuardrailResult(
-                    action=GuardrailAction.BLOCK,
-                    message="ACF: input blocked by firewall policy",
-                )
-
+                raise _Blocked
             if isinstance(result, SanitiseResult):
-                request.prompt = result.sanitised_text
-                sanitised.append(result.sanitised_text)
-                # Keep screening. Returning here would let every later
-                # request through unchecked.
+                cleaned = _unwrap(result)
+                if cleaned is None:
+                    raise _Blocked
+                return cleaned
+            return None
 
-        if not sanitised:
-            return GuardrailResult(action=GuardrailAction.ALLOW)
+        try:
+            for request in requests:
+                if isinstance(request, AgentRequestText):
+                    if request.prompt:
+                        cleaned = check(request.prompt)
+                        if cleaned is not None:
+                            request.prompt = cleaned
+                elif isinstance(request, AgentResumeRequestAny):
+                    for decision in request.decisions:
+                        _screen_decision(decision, check)
+        except _Blocked:
+            return self._refusal
+        return None
 
-        # override_text is a single string and cannot express a batch, so the
-        # rewritten request.prompt values above are the reliable channel. Fill
-        # it in for the single-request case, which is the common one.
-        return GuardrailResult(
-            action=GuardrailAction.OVERRIDE,
-            override_text=sanitised[0] if len(sanitised) == 1 else None,
-            message=f"ACF: {len(sanitised)} input(s) sanitised",
-        )
+
+class _Blocked(Exception):
+    pass
 
 
-# Register with Agent Kernel's factory so users can just set
-# provider: acf in their config.
-if _AK_AVAILABLE:
-    try:
-        InputGuardrailFactory.register("acf", ACFInputGuardrail)
-    except Exception as e:
-        # Some versions may not support registration at import time. Users can
-        # still instantiate ACFInputGuardrail directly — but say so, rather
-        # than leaving `provider: acf` silently unresolvable.
-        logger.warning(
-            "acf-sdk: could not register 'acf' input guardrail with Agent Kernel "
-            "(%s). Instantiate ACFInputGuardrail directly instead.", e
-        )
+def _screen_decision(decision: Any, check: Callable[[str], str | None]) -> None:
+    """Check the text a human wrote when answering a paused run.
+
+    Agent Kernel hands a decision's message and the strings in its payload to
+    the agent much as it hands it a prompt. Only the strings one level down are
+    checked, the same as Agent Kernel's own guardrails.
+    """
+    if decision.message:
+        cleaned = check(decision.message)
+        if cleaned is not None:
+            decision.message = cleaned
+    payload = decision.payload
+    if isinstance(payload, str):
+        cleaned = check(payload)
+        if cleaned is not None:
+            decision.payload = cleaned
+    elif isinstance(payload, list):
+        for i, value in enumerate(payload):
+            if isinstance(value, str):
+                cleaned = check(value)
+                if cleaned is not None:
+                    payload[i] = cleaned
+    elif isinstance(payload, dict):
+        for key, value in payload.items():
+            if isinstance(value, str):
+                cleaned = check(value)
+                if cleaned is not None:
+                    payload[key] = cleaned
+
+
+def _prompt_text(requests: list) -> str:
+    return "\n".join(r.prompt for r in requests if isinstance(r, AgentRequestText) and r.prompt)
+
+
+# ── tools ────────────────────────────────────────────────────────────────────
+
+
+def acf_tools(
+    funcs: Iterable[Callable],
+    sessions: ACFSessions | None = None,
+    *,
+    raise_on_block: bool = False,
+) -> list[Callable]:
+    """Wrap plain tool functions so their calls and results pass through ACF.
+
+    Pass the result to a framework's ``ToolBuilder.bind`` in place of the
+    original functions. Each wrapper keeps its function's name, docstring and
+    signature, so the framework builds the same tool schema.
+
+    Args:
+        funcs: Sync or async tool functions.
+        sessions: Where to find the ACF session. Defaults to the one set by
+            ``configure``.
+        raise_on_block: Raise ``FirewallBlocked`` instead of returning a
+            refusal the agent can read when a call is blocked.
+
+    Returns:
+        The wrapped functions, in the same order.
+    """
+    _check_ak()
+    return [_guard(func, sessions, raise_on_block) for func in funcs]
+
+
+def _guard(func: Callable, sessions: ACFSessions | None, raise_on_block: bool) -> Callable:
+    if not callable(func):
+        raise TypeError(f"Expected a callable, got {type(func).__name__}")
+    name = func.__name__
+    signature = inspect.signature(func)
+
+    def arguments(args: tuple, kwargs: dict) -> dict:
+        bound = signature.bind_partial(*args, **kwargs)
+        out: dict[str, Any] = {}
+        for param, value in bound.arguments.items():
+            kind = signature.parameters[param].kind
+            if kind is inspect.Parameter.VAR_KEYWORD:
+                out.update(value)
+            elif kind is inspect.Parameter.VAR_POSITIONAL:
+                out[param] = list(value)
+            else:
+                out[param] = value
+        return out
+
+    def before(args: tuple, kwargs: dict) -> tuple[ACFSession, str | None]:
+        """The session, and None if the call may run or the refusal if not."""
+        try:
+            context = ToolContext.get()
+        except RuntimeError as exc:
+            # Outside an Agent Kernel run there is no session to check the call
+            # in, so the call does not run.
+            raise FirewallError(
+                f"{name} was called outside an Agent Kernel run; acf_tools needs its ToolContext"
+            ) from exc
+        guard =(sessions or default_sessions()).get(context.session, context.agent)
+        if guard.on_tool_call(name, arguments(args, kwargs)) == Decision.BLOCK:
+            if raise_on_block:
+                raise FirewallBlocked(f"ACF blocked {name}", hook="on_tool_call")
+            return guard, BLOCKED_CALL.format(tool=name)
+        return guard, None
+
+    def after(guard: ACFSession, output: Any) -> Any:
+        screened = guard.on_tool_result(name, output)
+        if isinstance(screened, SanitiseResult):
+            return screened.sanitised_text
+        if screened == Decision.BLOCK:
+            return WITHHELD_RESULT.format(tool=name)
+        return output
+
+    if inspect.iscoroutinefunction(func):
+
+        @functools.wraps(func)
+        async def guarded_async(*args: Any, **kwargs: Any) -> Any:
+            # The SDK's transport blocks, so it runs off the event loop. The
+            # thread gets a copy of the context, ToolContext included.
+            guard, refusal = await asyncio.to_thread(before, args, kwargs)
+            if refusal is not None:
+                return refusal
+            output = await func(*args, **kwargs)
+            return await asyncio.to_thread(after, guard, output)
+
+        return guarded_async
+
+    @functools.wraps(func)
+    def guarded(*args: Any, **kwargs: Any) -> Any:
+        guard, refusal = before(args, kwargs)
+        if refusal is not None:
+            return refusal
+        return after(guard, func(*args, **kwargs))
+
+    return guarded

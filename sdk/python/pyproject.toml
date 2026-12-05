@@ -17,10 +17,9 @@ scanners = [
     "sentence-transformers>=2.2",
     "scikit-learn>=1.3",
 ]
-# Left unpinned deliberately: the adapter has not been exercised against a real
-# Agent Kernel install yet, so no compatible range has been confirmed. Add a
-# lower bound once acf.adapters.agent_kernel is smoke-tested against one.
-agentkernel = ["agentkernel"]
+# acf.adapters.agent_kernel is tested against Agent Kernel 0.10. Agent Kernel
+# needs Python 3.12+, so the extra installs nothing on older versions.
+agentkernel = ["agentkernel>=0.10,<0.11; python_version >= '3.12'"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

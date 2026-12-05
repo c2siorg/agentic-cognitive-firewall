@@ -261,7 +261,7 @@ cd demo && docker compose up --build                  # nine attack scenarios, n
 |---|---|
 | LangChain — `acf.adapters.langchain.guard_tools` | Wraps tools so each call and result passes through ACF; with a `Session`, task scope and the provenance rule apply. Also works for LangGraph agents |
 | LangGraph — `acf.adapters.langgraph.FirewallNode` | Any hook as a graph node; accepts a `Session` |
-| Agent Kernel — `acf.adapters.agent_kernel.ACFInputGuardrail` | Input guardrail; accepts a `Session` |
+| Agent Kernel — `acf.adapters.agent_kernel.ACFInputGuardrail`, `acf_tools` | Input guardrail, and tool calls and results for every framework Agent Kernel runs; one ACF session per Agent Kernel session |
 | TypeScript — `sdk/typescript` | `guardTool` for any async tool function, and `firewallNode` for LangGraph.js |
 
 ---
