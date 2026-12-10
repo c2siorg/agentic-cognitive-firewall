@@ -209,24 +209,32 @@ func TestPipeline_MockEvaluatorSANITISE_PayloadPopulated(t *testing.T) {
 	}
 }
 
-func TestPipeline_OPAErrorFallsBackToThreshold(t *testing.T) {
-	cfg := testConfig(true)
-	pl := NewWithEvaluator(cfg, []Stage{
-		NewValidateStage(),
-		NewNormaliseStage(),
-		NewScanStage(cfg, nil),
-		NewAggregateStage(cfg, testWeights()),
-	}, &mockEvaluator{err: errors.New("opa unavailable")})
-
-	rc := &riskcontext.RiskContext{
-		HookType:   "on_prompt",
-		Provenance: "user",
-		Payload:    "what is the weather today",
-	}
-	result := pl.Run(rc)
-	// OPA errored → threshold governs → score 0.0 → ALLOW
-	if result.Decision != decision.Allow {
-		t.Errorf("OPA error should fall back to threshold ALLOW, got decision=%d", result.Decision)
+func TestPipeline_PolicyFailureBlocks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ev   mockEvaluator
+	}{
+		{"evaluation error", mockEvaluator{decision: "ALLOW", err: errors.New("opa unavailable")}},
+		{"missing decision", mockEvaluator{}},
+		{"unknown decision", mockEvaluator{decision: "UNKNOWN"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, strict := range []bool{true, false} {
+				cfg := testConfig(strict)
+				pl := NewWithEvaluator(cfg, []Stage{
+					NewValidateStage(),
+					NewNormaliseStage(),
+					NewScanStage(cfg, nil),
+					NewAggregateStage(cfg, testWeights()),
+				}, &tc.ev)
+				result := pl.Run(&riskcontext.RiskContext{
+					HookType: "on_prompt", Provenance: "user", Payload: "what is the weather today",
+				})
+				if result.Decision != decision.Block || result.BlockedAt != "policy" {
+					t.Errorf("strict=%t: got %+v, want BLOCK at policy", strict, result)
+				}
+			}
+		})
 	}
 }
 

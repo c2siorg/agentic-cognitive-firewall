@@ -28,7 +28,7 @@ Agent sends payload (HMAC-signed)
             │  never blocks
             ▼
 [Stage 5]  OPA engine     Rego rules evaluate rc → decision + sanitise_targets
-            │  error? ──► threshold fallback
+            │  error or invalid decision? ──► BLOCK
             ▼
 [Stage 6]  Executor       Performs transforms declared by OPA
             │
@@ -350,7 +350,7 @@ This means Rego rules can reference configuration directly — no hardcoded valu
 
 ### How OPA overrides the threshold
 
-The threshold decision from Stage 4's score is the **fallback**, not the authority. OPA can override in either direction:
+The score-only pipeline uses the configured thresholds. The sidecar uses the policy decision, which can differ from a decision based only on thresholds.
 
 **Escalate (threshold says SANITISE, OPA says BLOCK):**
 ```rego
@@ -414,22 +414,19 @@ The engine polls the `policy_dir` every **5 seconds**. On any file modification 
 
 1. Re-reads all Rego files (skipping `*_test.rego`)
 2. Re-parses `policy_config.yaml` into `data.config`
-3. Recompiles all four `PreparedEvalQuery` objects
+3. Compiles the modules, requires a `decision` rule for each registered hook, and prepares the queries
 4. Atomically swaps in the new queries under a `sync.RWMutex`
 
 If compilation fails, the previous compiled policies remain active and a warning is logged. Evaluations in-flight are never interrupted — the RWMutex ensures ongoing reads complete before the swap.
 
 No `fsnotify` dependency — polling keeps the implementation portable across Linux, macOS, and Windows.
 
-### OPA error fallback
+### Policy evaluation failures
 
-If OPA evaluation returns an error (e.g. after a bad hot reload), the pipeline falls back to the threshold decision and logs a warning:
-
-```
-pipeline: OPA evaluation error: ... (falling back to threshold)
-```
-
-Enforcement continues at reduced precision until policies are fixed.
+The sidecar returns BLOCK and logs a policy diagnostic if the evaluator errors
+or fails to return an explicit ALLOW, SANITISE, or BLOCK. An incomplete policy
+directory is rejected at startup or reload. A rejected reload keeps the last
+successfully loaded policies.
 
 ---
 
