@@ -1,10 +1,13 @@
 package policy
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
 	"testing"
+
+	"github.com/open-policy-agent/opa/v1/rego"
 
 	"github.com/acf-sdk/sidecar/pkg/riskcontext"
 )
@@ -285,4 +288,45 @@ func TestEngine_Concurrency(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestEngine_IncompletePoliciesRejected(t *testing.T) {
+	dir := copyPolicyDir(t)
+	eng, err := NewEngine(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Stop)
+
+	if err := os.Remove(filepath.Join(dir, "prompt.rego")); err != nil {
+		t.Fatal(err)
+	}
+	if candidate, err := NewEngine(dir); err == nil {
+		candidate.Stop()
+		t.Fatal("startup accepted an incomplete policy directory")
+	}
+	if err := eng.reload(); err == nil {
+		t.Fatal("reload accepted an incomplete policy directory")
+	}
+	rc := &riskcontext.RiskContext{HookType: "on_prompt", Provenance: "user", Payload: "hello"}
+	if got, _, err := eng.Evaluate(rc); err != nil || got != "ALLOW" {
+		t.Fatalf("previous policy returned %q, %v", got, err)
+	}
+}
+
+func TestExtractResult_RejectsInvalidDecisions(t *testing.T) {
+	if _, err := extractResult(nil); err == nil {
+		t.Error("accepted an undefined policy result")
+	}
+	for _, value := range []any{
+		nil,
+		map[string]any{},
+		map[string]any{"decision": true},
+		map[string]any{"decision": "UNKNOWN"},
+	} {
+		result := rego.ResultSet{{Expressions: []*rego.ExpressionValue{{Value: value}}}}
+		if _, err := extractResult(result); err == nil {
+			t.Errorf("accepted invalid policy result %#v", value)
+		}
+	}
 }

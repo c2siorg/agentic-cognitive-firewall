@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/storage"
 	"github.com/open-policy-agent/opa/v1/storage/inmem"
@@ -67,8 +68,8 @@ func NewEngine(policyDir string) (*Engine, error) {
 }
 
 // Evaluate runs the OPA policy for rc.HookType and returns the decision and
-// sanitise_targets declared by Rego. Returns ("ALLOW", nil, nil) if no rule
-// fires. Returns an error if the hook type is unknown or OPA evaluation fails.
+// sanitise_targets declared by Rego. An unknown hook, evaluation failure, or
+// missing or invalid policy decision returns BLOCK with an error.
 //
 // This method satisfies the pipeline.Evaluator interface:
 //
@@ -83,10 +84,13 @@ func (e *Engine) Evaluate(rc *riskcontext.RiskContext) (string, []string, error)
 
 	rs, err := q.Eval(context.Background(), rego.EvalInput(buildInput(rc)))
 	if err != nil {
-		return "", nil, fmt.Errorf("policy.Engine: OPA evaluation error: %w", err)
+		return "BLOCK", nil, fmt.Errorf("policy.Engine: OPA evaluation error: %w", err)
 	}
 
-	result := extractResult(rs)
+	result, err := extractResult(rs)
+	if err != nil {
+		return "BLOCK", nil, fmt.Errorf("policy.Engine: %s: %w", rc.HookType, err)
+	}
 	return result.Decision, result.SanitiseTargets, nil
 }
 
@@ -127,13 +131,23 @@ func (e *Engine) reload() error {
 		return fmt.Errorf("policy.Engine: no .rego files found in %s", e.policyDir)
 	}
 
-	// 3. Compile a PreparedEvalQuery for every registered hook. A hook whose
-	// policy package fails to compile fails the whole load, so a reload never
-	// leaves some hooks on old policies and others on new ones.
+	// 3. Compile the modules once and check each registered policy explicitly.
+	// Preparing a query against an undefined package can succeed in OPA.
+	compiler := ast.NewCompiler()
+	compiler.Compile(modules)
+	if compiler.Failed() {
+		return fmt.Errorf("policy.Engine: compile modules: %w", compiler.Errors)
+	}
 	queries := preparedQueries{}
 	for _, h := range hooks.All() {
-		opts := append(modules, rego.Query("data."+h.Policy), rego.Store(store))
-		q, err := rego.New(opts...).PrepareForEval(ctx)
+		packageRef, err := ast.ParseRef("data." + h.Policy)
+		if err != nil {
+			return fmt.Errorf("policy.Engine: %s policy reference: %w", h.Name, err)
+		}
+		if len(compiler.GetRulesExact(append(packageRef, ast.StringTerm("decision")))) == 0 {
+			return fmt.Errorf("policy.Engine: %s (%s) has no decision rule", h.Name, h.Policy)
+		}
+		q, err := rego.New(rego.Compiler(compiler), rego.Query(packageRef.String()), rego.Store(store)).PrepareForEval(ctx)
 		if err != nil {
 			return fmt.Errorf("policy.Engine: compile %s (%s): %w", h.Name, h.Policy, err)
 		}
@@ -247,15 +261,14 @@ func parseSignalWeights(raw any) (map[string]float64, error) {
 	return weights, nil
 }
 
-// loadModules reads all .rego files (excluding _test.rego) from policyDir
-// and returns them as rego.Module functional options.
-func loadModules(policyDir string) ([]func(*rego.Rego), error) {
+// loadModules parses all .rego files (excluding _test.rego) from policyDir.
+func loadModules(policyDir string) (map[string]*ast.Module, error) {
 	entries, err := os.ReadDir(policyDir)
 	if err != nil {
 		return nil, fmt.Errorf("policy.Engine: cannot read policy dir %s: %w", policyDir, err)
 	}
 
-	var opts []func(*rego.Rego)
+	modules := make(map[string]*ast.Module)
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -273,9 +286,16 @@ func loadModules(policyDir string) ([]func(*rego.Rego), error) {
 		if err != nil {
 			return nil, fmt.Errorf("policy.Engine: cannot read %s: %w", path, err)
 		}
-		opts = append(opts, rego.Module(name, string(contents)))
+		module, err := ast.ParseModule(name, string(contents))
+		if err != nil {
+			return nil, fmt.Errorf("policy.Engine: parse %s: %w", name, err)
+		}
+		if module == nil {
+			continue
+		}
+		modules[name] = module
 	}
-	return opts, nil
+	return modules, nil
 }
 
 // buildInput constructs the OPA input document from a RiskContext.
@@ -313,20 +333,21 @@ func buildInput(rc *riskcontext.RiskContext) map[string]any {
 }
 
 // extractResult parses an OPA ResultSet into an OPAResult.
-// Returns ALLOW with no targets if the result set is empty (no rule fired).
-func extractResult(rs rego.ResultSet) OPAResult {
-	if len(rs) == 0 || len(rs[0].Expressions) == 0 {
-		return OPAResult{Decision: "ALLOW"}
+func extractResult(rs rego.ResultSet) (OPAResult, error) {
+	if len(rs) != 1 || len(rs[0].Expressions) != 1 {
+		return OPAResult{}, errors.New("expected one policy result")
 	}
 
 	obj, ok := rs[0].Expressions[0].Value.(map[string]any)
 	if !ok {
-		return OPAResult{Decision: "ALLOW"}
+		return OPAResult{}, errors.New("expected a policy result object")
 	}
 
 	decision, _ := obj["decision"].(string)
-	if decision == "" {
-		decision = "ALLOW"
+	switch decision {
+	case "ALLOW", "BLOCK", "SANITISE":
+	default:
+		return OPAResult{}, errors.New("missing or invalid policy decision")
 	}
 
 	var targets []string
@@ -339,5 +360,5 @@ func extractResult(rs rego.ResultSet) OPAResult {
 		}
 	}
 
-	return OPAResult{Decision: decision, SanitiseTargets: targets}
+	return OPAResult{Decision: decision, SanitiseTargets: targets}, nil
 }

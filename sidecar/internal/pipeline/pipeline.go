@@ -110,7 +110,7 @@ func New(cfg *config.Config, stages []Stage) *Pipeline {
 }
 
 // NewWithEvaluator constructs a Pipeline that calls ev after the four stages
-// to obtain the final decision from OPA. Falls back to threshold if ev errors.
+// to obtain the final decision from OPA. An evaluator failure blocks the request.
 func NewWithEvaluator(cfg *config.Config, stages []Stage, ev Evaluator) *Pipeline {
 	return &Pipeline{cfg: cfg, stages: stages, evaluator: ev}
 }
@@ -154,7 +154,7 @@ func (p *Pipeline) RunTraced(rc *riskcontext.RiskContext, tr *Trace) Result {
 		}
 	}
 
-	// After all stages: call OPA evaluator or fall back to threshold.
+	// After all stages: use the evaluator, or score thresholds in score-only mode.
 	var d byte
 	var sanitised []byte
 
@@ -164,12 +164,19 @@ func (p *Pipeline) RunTraced(rc *riskcontext.RiskContext, tr *Trace) Result {
 		if tr != nil {
 			tr.Policy = clock.Since(start)
 		}
-		if err != nil {
-			log.Printf("pipeline: OPA evaluation error: %v (falling back to threshold)", err)
-			d = thresholdDecision(rc.Score, p.cfg.Thresholds)
-		} else {
-			d = decisionByte(opaDecision)
-			if d == decision.Sanitise && len(targets) > 0 {
+		var valid bool
+		d, valid = decisionByte(opaDecision)
+		switch {
+		case err != nil:
+			log.Printf("pipeline: policy evaluation failed: %v", err)
+			d = decision.Block
+			blockedAt = "policy"
+		case !valid:
+			log.Print("pipeline: policy evaluator returned an invalid decision")
+			d = decision.Block
+			blockedAt = "policy"
+		case d == decision.Sanitise:
+			if len(targets) > 0 {
 				start := tr.now()
 				sanitised = policy.ApplySanitise(targets, rc)
 				if tr != nil {
@@ -195,14 +202,16 @@ func (p *Pipeline) RunTraced(rc *riskcontext.RiskContext, tr *Trace) Result {
 }
 
 // decisionByte converts an OPA decision string to a decision byte constant.
-func decisionByte(s string) byte {
+func decisionByte(s string) (byte, bool) {
 	switch s {
-	case "BLOCK":
-		return decision.Block
+	case "ALLOW":
+		return decision.Allow, true
 	case "SANITISE":
-		return decision.Sanitise
+		return decision.Sanitise, true
+	case "BLOCK":
+		return decision.Block, true
 	default:
-		return decision.Allow
+		return decision.Block, false
 	}
 }
 
