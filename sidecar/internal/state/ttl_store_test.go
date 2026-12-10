@@ -117,3 +117,24 @@ func TestNewTTLStore_StopIsIdempotent(t *testing.T) {
 	s.Stop()
 	s.Stop()
 }
+
+func TestTTLStore_ManagedUpdatesRequireTheSameLiveEntry(t *testing.T) {
+	store, clock := newTestStore(time.Minute, 1)
+	record := func(sess *Session) { sess.Requests++ }
+	if !store.Create("a", "first", record) || store.Create("a", "duplicate", record) {
+		t.Fatal("registration should create exactly one live entry per key")
+	}
+	clock.advance(time.Minute)
+	if store.UpdateExisting("a", "first", record) {
+		t.Fatal("an expired entry was updated")
+	}
+	if !store.Create("a", "second", record) || store.UpdateExisting("a", "first", record) {
+		t.Fatal("the old handle was accepted for a new entry")
+	}
+	if !store.UpdateExisting("a", "second", record) || store.Get("a").Requests != 2 {
+		t.Fatal("the live entry did not record the update")
+	}
+	if !store.Create("b", "third", record) || store.UpdateExisting("a", "second", record) {
+		t.Fatal("an evicted entry was updated")
+	}
+}

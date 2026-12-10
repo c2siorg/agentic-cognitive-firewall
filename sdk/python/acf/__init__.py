@@ -19,6 +19,7 @@ from .models import (
     FirewallConnectionError,
     FirewallError,
     SanitiseResult,
+    SessionStateError,
 )
 from .session import Session
 
@@ -31,4 +32,5 @@ __all__ = [
     "FirewallBlocked",
     "FirewallError",
     "FirewallConnectionError",
+    "SessionStateError",
 ]

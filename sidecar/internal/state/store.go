@@ -12,4 +12,8 @@ type StateStore interface {
 	// not exist, and renews its expiry. fn runs under the store's lock, so it
 	// must be quick and must not call back into the store.
 	Update(sessionID string, fn func(*Session))
+	// Create registers a managed session only when the key has no live entry.
+	Create(sessionID, handle string, fn func(*Session)) bool
+	// UpdateExisting applies fn only to the matching live session generation.
+	UpdateExisting(sessionID, handle string, fn func(*Session)) bool
 }

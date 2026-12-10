@@ -14,7 +14,7 @@
 import { randomBytes } from "node:crypto";
 
 import type { Firewall } from "./firewall";
-import { ChunkResult, Decision, decisionOf, FirewallError, HookResult, TaskScope } from "./models";
+import { ChunkResult, FirewallError, HookResult, TaskScope } from "./models";
 
 const SESSION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
@@ -23,6 +23,7 @@ export class Session {
     private readonly firewall: Firewall,
     readonly id: string,
     readonly scope: TaskScope | null,
+    private readonly handle: string,
   ) {}
 
   /** @internal Use `Firewall.session`. */
@@ -31,41 +32,36 @@ export class Session {
     if (!SESSION_ID.test(id)) {
       throw new FirewallError("session id must be 1-128 characters from A-Z a-z 0-9 . _ : -");
     }
-    if (!scope) return new Session(firewall, id, null);
-    if (!Array.isArray(scope.allowedTools)) {
-      throw new FirewallError("a task scope needs allowedTools");
+    const wire: Record<string, unknown> = {};
+    if (scope) {
+      if (!Array.isArray(scope.allowedTools)) {
+        throw new FirewallError("a task scope needs allowedTools");
+      }
+      wire.allowed_tools = [...scope.allowedTools];
+      if (scope.trustedValues) wire.trusted_values = [...scope.trustedValues];
+      if (scope.toolConstraints) wire.tool_constraints = scope.toolConstraints;
     }
-    const wire: Record<string, unknown> = { allowed_tools: [...scope.allowedTools] };
-    if (scope.trustedValues) wire.trusted_values = [...scope.trustedValues];
-    if (scope.toolConstraints) wire.tool_constraints = scope.toolConstraints;
-    const result = await firewall.call("on_task", wire, "developer", id);
-    if (decisionOf(result) !== Decision.ALLOW) {
-      // Fail loudly: an agent must never run believing it is scoped when it is not.
-      throw new FirewallError(
-        `the sidecar rejected the task scope (${Decision[decisionOf(result)]}); check that every ` +
-          "allowed tool is in its global allowlist and the constraints are well formed",
-      );
-    }
-    return new Session(firewall, id, scope);
+    const handle = await firewall.openSession(wire, id);
+    return new Session(firewall, id, scope ?? null, handle);
   }
 
   onPrompt(text: string): Promise<HookResult> {
-    return this.firewall.call("on_prompt", text, "user", this.id);
+    return this.firewall.call("on_prompt", text, "user", this.id, this.handle);
   }
 
   onContext(chunks: string[]): Promise<ChunkResult[]> {
-    return this.firewall.context(chunks, this.id);
+    return this.firewall.context(chunks, this.id, this.handle);
   }
 
   onToolCall(name: string, params: Record<string, unknown>): Promise<HookResult> {
-    return this.firewall.call("on_tool_call", { name, params }, "agent", this.id);
+    return this.firewall.call("on_tool_call", { name, params }, "agent", this.id, this.handle);
   }
 
   onToolResult(tool: string, result: unknown): Promise<HookResult> {
-    return this.firewall.toolResult(tool, result, this.id);
+    return this.firewall.toolResult(tool, result, this.id, this.handle);
   }
 
   onMemory(key: string, value: string, op: "read" | "write" = "write"): Promise<HookResult> {
-    return this.firewall.call("on_memory", { key, value, op }, "agent", this.id);
+    return this.firewall.call("on_memory", { key, value, op }, "agent", this.id, this.handle);
   }
 }

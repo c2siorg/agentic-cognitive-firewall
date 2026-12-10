@@ -34,7 +34,8 @@ Hooks self-register into a registry map. The pipeline only calls whatever is reg
 | `on_tool_call` | Before tool executes | Tool abuse — unsafe tool, malicious parameters, or the attacker's values in a legitimate tool's arguments |
 | `on_memory` | Before memory read/write | Memory poisoning — malicious values in persistent state |
 | `on_tool_result` | After a tool returns, before the agent reads it | Indirect injection through tool output, told apart by the producing tool |
-| `on_task` | A session starts | — declares the session's task scope (allowed tools, trusted values, argument constraints) |
+| `on_session_start` | An SDK session starts | Registers its lifetime and optional task scope |
+| `on_task` | A legacy client declares task scope | Registers task scope for a version 1 client |
 
 In the sidecar each hook is one entry in `sidecar/internal/hooks`, naming its
 Rego package, provenance, OPA input builder and optional payload validator.
@@ -152,7 +153,7 @@ Communication between the PEP and PDP uses a Unix domain socket at `/tmp/acf.soc
 | Field | Size | Description |
 |---|---|---|
 | Magic byte | 1 byte | Fixed value `0xAC` — fast-reject misaddressed connections |
-| Version | 1 byte | Protocol version (current: 1) |
+| Version | 1 byte | 1 for legacy and sessionless requests, 2 for managed sessions |
 | Payload length | 4 bytes | Length of JSON payload |
 | Nonce | 16 bytes | Random per-request — replay protection |
 | HMAC | 32 bytes | HMAC-SHA256 over (version + length + nonce + payload) |
@@ -165,8 +166,13 @@ The sidecar validates the 54-byte header before touching the JSON payload. An in
 | Field | Size | Description |
 |---|---|---|
 | Decision | 1 byte | `0x00` ALLOW · `0x01` SANITISE · `0x02` BLOCK |
-| Sanitised payload length | 4 bytes | 0 if decision is not SANITISE |
-| Sanitised payload | variable | Present only on SANITISE |
+| Body length | 4 bytes | Length of the optional response body |
+| Body | variable | Sanitised content, or metadata for managed sessions |
+
+For a version 2 registration, ALLOW includes `session_protocol` and
+`session_handle` in the JSON response body. Every later hook carries that
+handle in the signed request. If the sidecar can no longer load or commit
+the same session, it returns BLOCK with a session error in the response body.
 
 ---
 

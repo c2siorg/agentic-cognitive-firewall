@@ -11,9 +11,11 @@ import json
 
 import pytest
 
-from acf import Firewall, Session
+from acf import Firewall, Session, SessionStateError
+from acf.frame import MANAGED_SESSION_VERSION, VERSION
 from acf.models import ChunkResult, Decision, FirewallError
 
+HANDLE = "a" * 32
 HMAC_KEY = b"test-key-32-bytes-long-padded!!!"
 
 
@@ -24,12 +26,19 @@ def firewall(monkeypatch):
     sent: list[dict] = []
     verdicts: dict[str, Decision] = {}  # hook_type -> decision; default ALLOW
 
-    def record(payload: bytes) -> dict:
+    def record(payload: bytes, *, version: int = VERSION) -> dict:
         body = json.loads(payload)
         sent.append(body)
         decision = verdicts.get(body["hook_type"], Decision.ALLOW)
-        return {"decision": decision.value, "sanitised_payload": b""}
+        raw = replies.get(body["hook_type"], b"")
+        if body["hook_type"] == "on_session_start" or "session_handle" in body:
+            assert version == MANAGED_SESSION_VERSION
+        else:
+            assert version == VERSION
+        return {"decision": decision.value, "sanitised_payload": raw}
 
+    replies = {"on_session_start": json.dumps({"session_protocol": 1, "session_handle": HANDLE}).encode()}
+    fw.replies = replies  # type: ignore[attr-defined]
     monkeypatch.setattr(fw._transport, "send", record)
     fw.sent = sent  # type: ignore[attr-defined]
     fw.verdicts = verdicts  # type: ignore[attr-defined]
@@ -42,7 +51,10 @@ def test_every_call_in_a_session_carries_its_id(firewall):
         assert isinstance(s.on_context(["a chunk"])[0], ChunkResult)
         s.on_tool_call("search", {"q": "x"})
         s.on_memory("notes", "v", "write")
-    assert [p["hook_type"] for p in firewall.sent] == ["on_prompt", "on_context", "on_tool_call", "on_memory"]
+    started, *calls = firewall.sent
+    assert started["hook_type"] == "on_session_start"
+    assert [p["hook_type"] for p in calls] == ["on_prompt", "on_context", "on_tool_call", "on_memory"]
+    assert {p["session_handle"] for p in calls} == {HANDLE}
     assert {p["session_id"] for p in firewall.sent} == {s.id}
 
 
@@ -74,7 +86,8 @@ def test_malformed_ids_fail_early(firewall, bad):
 def test_session_payloads_match_firewall_payloads_apart_from_the_id(firewall):
     firewall.on_tool_call("search", {"q": "x"})
     firewall.session("s1").on_tool_call("search", {"q": "x"})
-    plain, in_session = firewall.sent
+    plain, _, in_session = firewall.sent
+    assert in_session.pop("session_handle") == HANDLE
     assert in_session["session_id"] == "s1"
     in_session["session_id"] = ""
     assert plain == in_session
@@ -93,7 +106,7 @@ def test_scope_is_declared_once_when_the_session_starts(firewall):
     )
     s.on_tool_call("send_money", {"amount": 20})
     task, call = firewall.sent
-    assert task["hook_type"] == "on_task" and task["session_id"] == s.id
+    assert task["hook_type"] == "on_session_start" and task["session_id"] == s.id
     assert task["payload"] == {
         "allowed_tools": ["send_money"],
         "trusted_values": ["GB29NWBK60161331926819"],
@@ -104,14 +117,14 @@ def test_scope_is_declared_once_when_the_session_starts(firewall):
     assert s.scope == task["payload"]
 
 
-def test_no_scope_means_no_declaration(firewall):
+def test_unscoped_session_still_registers(firewall):
     s = firewall.session()
     assert s.scope is None
-    assert firewall.sent == []
+    assert firewall.sent[0]["payload"] == {}
 
 
 def test_rejected_scope_raises(firewall):
-    firewall.verdicts["on_task"] = Decision.BLOCK
+    firewall.verdicts["on_session_start"] = Decision.BLOCK
     with pytest.raises(FirewallError, match="rejected the task scope"):
         firewall.session(allowed_tools=["send_money"])
 
@@ -121,3 +134,18 @@ def test_scope_details_need_allowed_tools(firewall, extra):
     with pytest.raises(FirewallError, match="need allowed_tools"):
         firewall.session(**extra)
     assert firewall.sent == []
+
+
+def test_session_requires_a_registration_acknowledgement(firewall):
+    firewall.replies.clear()
+    with pytest.raises(FirewallError, match="did not acknowledge"):
+        firewall.session()
+
+
+def test_lost_session_stops_the_run(firewall):
+    session = firewall.session()
+    firewall.verdicts["on_tool_call"] = Decision.BLOCK
+    firewall.replies["on_tool_call"] = b'{"session_error":"unavailable"}'
+    with pytest.raises(SessionStateError):
+        session.on_tool_call("search", {})
+    assert [request["hook_type"] for request in firewall.sent] == ["on_session_start", "on_tool_call"]

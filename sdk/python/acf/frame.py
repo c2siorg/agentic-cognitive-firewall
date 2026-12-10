@@ -4,7 +4,7 @@ Mirrors sidecar/internal/transport/frame.go exactly.
 
 Request frame layout (54-byte header + payload):
   [0]      magic     — 0xAC
-  [1]      version   — 1
+  [1]      version   — 1 or 2 (managed sessions)
   [2:6]    length    — uint32 big-endian
   [6:22]   nonce     — 16 random bytes
   [22:54]  hmac      — 32 bytes HMAC-SHA256 over signed_message(...)
@@ -12,8 +12,8 @@ Request frame layout (54-byte header + payload):
 
 Response frame layout:
   [0]      decision  — 0x00 ALLOW · 0x01 SANITISE · 0x02 BLOCK
-  [1:5]    san_len   — uint32 big-endian (0 if not SANITISE)
-  [5:]     sanitised — JSON bytes (SANITISE only)
+  [1:5]    body_len  — uint32 big-endian
+  [5:]     body      — sanitised content or managed session metadata
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ import struct
 
 MAGIC       = 0xAC
 VERSION     = 1
+MANAGED_SESSION_VERSION = 2
 HEADER_SIZE = 54  # 1 + 1 + 4 + 16 + 32
 
 # Struct format for the 54-byte request header.
@@ -54,7 +55,7 @@ def signed_message(version: int, length: int, nonce: bytes, payload: bytes) -> b
     return struct.pack(">B I 16s", version, length, nonce) + payload
 
 
-def encode_request(payload: bytes, key: bytes) -> bytes:
+def encode_request(payload: bytes, key: bytes, *, version: int = VERSION) -> bytes:
     """Encode a signed request frame.
 
     Generates a fresh 16-byte nonce, computes HMAC-SHA256, and returns
@@ -62,9 +63,9 @@ def encode_request(payload: bytes, key: bytes) -> bytes:
     """
     nonce  = secrets.token_bytes(16)
     length = len(payload)
-    msg    = signed_message(VERSION, length, nonce, payload)
+    msg    = signed_message(version, length, nonce, payload)
     mac    = _hmac.new(key, msg, hashlib.sha256).digest()
-    header = struct.pack(_HEADER_FMT, MAGIC, VERSION, length, nonce, mac)
+    header = struct.pack(_HEADER_FMT, MAGIC, version, length, nonce, mac)
     return header + payload
 
 
@@ -84,7 +85,7 @@ def decode_request(data: bytes) -> dict:
 
     if magic != MAGIC:
         raise FrameError(f"bad magic byte: got {magic:#04x}, want {MAGIC:#04x}")
-    if version != VERSION:
+    if version not in (VERSION, MANAGED_SESSION_VERSION):
         raise FrameError(f"unsupported version: {version}")
 
     end = HEADER_SIZE + length

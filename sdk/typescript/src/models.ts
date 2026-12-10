@@ -65,6 +65,9 @@ export class FirewallError extends Error {
 /** The sidecar could not be reached after every retry. */
 export class FirewallConnectionError extends FirewallError {}
 
+/** The sidecar no longer has the state for this session. */
+export class SessionStateError extends FirewallError {}
+
 /** A malformed frame was received. */
 export class FrameError extends FirewallError {}
 

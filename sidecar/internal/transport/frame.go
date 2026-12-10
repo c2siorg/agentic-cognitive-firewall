@@ -3,7 +3,7 @@
 // Request frame layout (54-byte header + variable payload):
 //
 //	[0]      magic     — 0xAC, fast-reject misaddressed connections
-//	[1]      version   — current: 1
+//	[1]      version   — 1 or 2 (managed sessions)
 //	[2:6]    length    — uint32 big-endian, length of JSON payload
 //	[6:22]   nonce     — 16 random bytes, per-request replay protection
 //	[22:54]  hmac      — 32 bytes, HMAC-SHA256 over SignedMessage(version+length+nonce+payload)
@@ -12,8 +12,8 @@
 // Response frame layout:
 //
 //	[0]      decision  — 0x00 ALLOW · 0x01 SANITISE · 0x02 BLOCK
-//	[1:5]    san_len   — uint32 big-endian (0 if not SANITISE)
-//	[5:]     sanitised — JSON bytes (SANITISE only)
+//	[1:5]    body_len  — uint32 big-endian
+//	[5:]     body      — sanitised content or managed session metadata
 package transport
 
 import (
@@ -29,8 +29,10 @@ import (
 const (
 	// MagicByte is the first byte of every request frame.
 	MagicByte = byte(0xAC)
-	// VersionByte is the current protocol version.
+	// VersionByte is the original protocol version.
 	VersionByte = byte(0x01)
+	// ManagedSessionVersion requires explicit sidecar session registration.
+	ManagedSessionVersion = byte(0x02)
 	// HeaderSize is the fixed size of the request frame header in bytes.
 	HeaderSize = 54 // 1 + 1 + 4 + 16 + 32
 
@@ -84,18 +86,26 @@ func SignedMessage(version byte, length uint32, nonce [16]byte, payload []byte) 
 // It generates a fresh 16-byte nonce, computes the HMAC, and returns
 // the complete frame bytes (54-byte header + payload).
 func EncodeRequest(payload []byte, s *crypto.Signer) ([]byte, error) {
+	return EncodeRequestVersion(payload, s, VersionByte)
+}
+
+// EncodeRequestVersion signs a request for the given protocol version.
+func EncodeRequestVersion(payload []byte, s *crypto.Signer, version byte) ([]byte, error) {
+	if version != VersionByte && version != ManagedSessionVersion {
+		return nil, ErrBadVersion
+	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
 	}
 
 	length := uint32(len(payload))
-	msg := SignedMessage(VersionByte, length, nonce, payload)
+	msg := SignedMessage(version, length, nonce, payload)
 	mac := s.Sign(msg)
 
 	frame := make([]byte, HeaderSize+len(payload))
 	frame[0] = MagicByte
-	frame[1] = VersionByte
+	frame[1] = version
 	binary.BigEndian.PutUint32(frame[2:6], length)
 	copy(frame[6:22], nonce[:])
 	copy(frame[22:54], mac)
@@ -115,7 +125,7 @@ func DecodeRequest(r io.Reader) (*RequestFrame, error) {
 	if header[0] != MagicByte {
 		return nil, ErrBadMagic
 	}
-	if header[1] != VersionByte {
+	if header[1] != VersionByte && header[1] != ManagedSessionVersion {
 		return nil, ErrBadVersion
 	}
 

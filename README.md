@@ -82,7 +82,7 @@ dropped before the payload is parsed.
 | `on_tool_result` | Before the agent reads a tool's output | Indirect injection in tool output, told apart by the producing tool |
 | `on_tool_call` | Before a tool runs | Disallowed tools, dangerous parameters, and the attacker's values in a legitimate tool's arguments |
 | `on_memory` | Before a memory read or write | Memory poisoning |
-| `on_task` | When a session starts (sent for you) | Declares the session's task scope |
+| `on_session_start` | When an SDK session starts | Registers the session and declares its optional task scope |
 
 ### Decisions
 
