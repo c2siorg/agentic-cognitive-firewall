@@ -176,7 +176,11 @@ func (l *Listener) handleConn(conn net.Conn) {
 	}
 	tm.Nonce = sw.lap()
 
-	// 4. Run pipeline if configured; fall back to ALLOW if not (Phase 1 compat).
+	// 4. The stateless Phase 1 listener handles only the original protocol.
+	if l.cfg.Pipeline == nil && rf.Version == ManagedSessionVersion {
+		_, _ = conn.Write(EncodeResponse(&ResponseFrame{Decision: DecisionBlock}))
+		return
+	}
 	decision := DecisionAllow
 	if l.cfg.Pipeline != nil {
 		var rc riskcontext.RiskContext
@@ -184,6 +188,11 @@ func (l *Listener) handleConn(conn net.Conn) {
 			log.Printf("transport: JSON unmarshal error: %v", err)
 			resp := EncodeResponse(&ResponseFrame{Decision: DecisionBlock})
 			conn.Write(resp) //nolint:errcheck
+			return
+		}
+		managed := rc.HookType == "on_session_start" || rc.SessionHandle != ""
+		if managed != (rf.Version == ManagedSessionVersion) {
+			_, _ = conn.Write(EncodeResponse(&ResponseFrame{Decision: DecisionBlock}))
 			return
 		}
 		tm.Unmarshal = sw.lap()
@@ -199,10 +208,17 @@ func (l *Listener) handleConn(conn net.Conn) {
 			rc.SessionID, rc.HookType, result.Score, result.Signals, decision, result.BlockedAt)
 		tm.Log = sw.lap()
 
-		// 5. Write response (include sanitised payload if decision == SANITISE).
+		// 5. The existing response body carries sanitised content or session metadata.
+		payload := result.SanitisedPayload
+		switch {
+		case result.SessionHandle != "":
+			payload = []byte(`{"session_protocol":1,"session_handle":"` + result.SessionHandle + `"}`)
+		case result.SessionUnavailable:
+			payload = []byte(`{"session_error":"unavailable"}`)
+		}
 		resp := EncodeResponse(&ResponseFrame{
 			Decision:         decision,
-			SanitisedPayload: result.SanitisedPayload,
+			SanitisedPayload: payload,
 		})
 		if _, err := conn.Write(resp); err != nil {
 			log.Printf("transport: write error: %v", err)

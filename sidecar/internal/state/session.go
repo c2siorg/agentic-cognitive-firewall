@@ -7,6 +7,7 @@ import "time"
 // its contents, and the validate stage discards any state a client sends.
 type Session struct {
 	ID       string
+	Handle   string
 	Created  time.Time
 	LastSeen time.Time
 	// Requests and Blocked count the decided requests in the session.

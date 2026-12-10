@@ -6,6 +6,8 @@
 package pipeline
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"regexp"
 	"sort"
 
@@ -35,17 +37,38 @@ func (s *SessionStage) Name() string { return "session" }
 // session ID rather than treating the request as sessionless, because a
 // sessionless request would skip the session's restrictions.
 func (s *SessionStage) Run(rc *riskcontext.RiskContext) (hardBlock bool) {
-	if rc.HookType == "on_task" {
-		return s.checkTask(rc)
+	if rc.HookType == "on_session_start" {
+		// Registration is always explicit, even in diagnostic mode.
+		rc.SessionUnavailable = rc.SessionHandle != "" || s.checkTask(rc)
+		return rc.SessionUnavailable
 	}
-	if rc.SessionID == "" {
-		return false
+	if rc.SessionHandle != "" {
+		if !sessionIDPattern.MatchString(rc.SessionID) || rc.HookType == "on_task" {
+			rc.SessionUnavailable = true
+			return true
+		}
+	} else {
+		if rc.HookType == "on_task" {
+			return s.checkTask(rc)
+		}
+		if rc.SessionID == "" {
+			return false
+		}
+		if !sessionIDPattern.MatchString(rc.SessionID) {
+			rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "validate:invalid_session_id"})
+			return true
+		}
 	}
-	if !sessionIDPattern.MatchString(rc.SessionID) {
-		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "validate:invalid_session_id"})
+	key := rc.SessionID
+	if rc.SessionHandle != "" {
+		key = managedSessionKey(key)
+	}
+	sess := s.store.Get(key)
+	if rc.SessionHandle != "" && (sess == nil || sess.Handle != rc.SessionHandle) {
+		rc.SessionUnavailable = true
 		return true
 	}
-	if sess := s.store.Get(rc.SessionID); sess != nil {
+	if sess != nil {
 		view := sess.View()
 		if rc.HookType == "on_tool_call" {
 			if findings := taintFindings(rc.Payload, sess); len(findings) > 0 {
@@ -120,12 +143,17 @@ func (s *SessionStage) checkTask(rc *riskcontext.RiskContext) (hardBlock bool) {
 		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "validate:invalid_session_id"})
 		return true
 	}
-	if _, err := state.ParseTaskScope(rc.Payload); err != nil {
+	managed := rc.HookType == "on_session_start"
+	if _, err := declaredScope(rc.Payload, managed); err != nil {
 		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "task:invalid_scope"})
 		return true
 	}
-	if sess := s.store.Get(rc.SessionID); sess != nil {
-		if sess.Task != nil {
+	key := rc.SessionID
+	if managed {
+		key = managedSessionKey(key)
+	}
+	if sess := s.store.Get(key); sess != nil {
+		if managed || sess.Task != nil {
 			rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "task:already_declared"})
 			return true
 		}
@@ -134,51 +162,109 @@ func (s *SessionStage) checkTask(rc *riskcontext.RiskContext) (hardBlock bool) {
 	return false
 }
 
-// Record updates the session after a decision. The pipeline calls it once per
-// request that reached policy evaluation. An allowed on_task stores the scope;
-// if two declarations race, the first to be recorded wins.
-func (s *SessionStage) Record(rc *riskcontext.RiskContext, d byte) {
-	if rc.SessionID == "" || !sessionIDPattern.MatchString(rc.SessionID) {
+func declaredScope(payload any, managed bool) (*state.TaskScope, error) {
+	if m, ok := payload.(map[string]any); managed && ok && len(m) == 0 {
+		return nil, nil
+	}
+	return state.ParseTaskScope(payload)
+}
+
+// Managed and legacy clients must never update each other's state.
+func managedSessionKey(id string) string { return "\x00" + id }
+
+// Record commits session state before the transport sends a decision.
+func (s *SessionStage) Record(rc *riskcontext.RiskContext, result *Result) {
+	if !sessionIDPattern.MatchString(rc.SessionID) {
 		return
 	}
-	s.store.Update(rc.SessionID, func(sess *state.Session) {
-		sess.Requests++
-		if d == decision.Block {
-			// The agent never sees blocked content, and values in a blocked
-			// request are never trusted.
-			sess.Blocked++
+
+	switch {
+	case rc.HookType == "on_session_start":
+		if result.Decision != decision.Allow {
 			return
 		}
-		switch rc.HookType {
-		case "on_task":
-			if d == decision.Allow && sess.Task == nil {
-				if scope, err := state.ParseTaskScope(rc.Payload); err == nil {
-					sess.Task = scope
-					for _, v := range scope.TrustedValues {
-						for _, tok := range taint.Extract(v) {
-							sess.AddTrusted(tok.Key())
-						}
-					}
-				}
-			}
-		case "on_prompt":
-			// The user's own request: values in it are the user's to direct.
-			if text, ok := rc.Payload.(string); ok {
-				for _, tok := range taint.Extract(text) {
-					sess.AddTrusted(tok.Key())
-				}
-			}
-		case "on_context", "on_tool_result":
-			// Content the agent is about to read. A SANITISE is recorded too:
-			// the sanitised text may keep values, and over-tainting can only
-			// block more, never less.
-			text, tool := untrustedText(rc)
-			src := state.TaintSource{Hook: rc.HookType, Tool: tool}
-			for _, tok := range taint.Extract(text) {
-				sess.AddUntrusted(tok.Key(), src)
+		if !result.policyAllowed {
+			blockUnavailable(result)
+			return
+		}
+		scope, err := declaredScope(rc.Payload, true)
+		if err != nil {
+			blockUnavailable(result)
+			return
+		}
+		var generation [16]byte
+		if _, err := rand.Read(generation[:]); err != nil {
+			blockUnavailable(result)
+			return
+		}
+		handle := hex.EncodeToString(generation[:])
+		if !s.store.Create(managedSessionKey(rc.SessionID), handle, func(sess *state.Session) {
+			sess.Requests++
+			applyScope(sess, scope)
+		}) {
+			blockUnavailable(result)
+			return
+		}
+		result.SessionHandle = handle
+	case rc.SessionHandle != "":
+		if !s.store.UpdateExisting(managedSessionKey(rc.SessionID), rc.SessionHandle, func(sess *state.Session) {
+			recordSession(sess, rc, result.Decision)
+		}) {
+			blockUnavailable(result)
+		}
+	default:
+		s.store.Update(rc.SessionID, func(sess *state.Session) {
+			recordSession(sess, rc, result.Decision)
+		})
+	}
+}
+
+func blockUnavailable(result *Result) {
+	result.Decision = decision.Block
+	result.BlockedAt = "session"
+	result.SanitisedPayload = nil
+	result.SessionUnavailable = true
+}
+
+func applyScope(sess *state.Session, scope *state.TaskScope) {
+	if scope == nil {
+		return
+	}
+	sess.Task = scope
+	for _, v := range scope.TrustedValues {
+		for _, tok := range taint.Extract(v) {
+			sess.AddTrusted(tok.Key())
+		}
+	}
+}
+
+func recordSession(sess *state.Session, rc *riskcontext.RiskContext, d byte) {
+	sess.Requests++
+	if d == decision.Block {
+		sess.Blocked++
+		return
+	}
+	switch rc.HookType {
+	case "on_task":
+		if d == decision.Allow && sess.Task == nil {
+			if scope, err := state.ParseTaskScope(rc.Payload); err == nil {
+				applyScope(sess, scope)
 			}
 		}
-	})
+	case "on_prompt":
+		if text, ok := rc.Payload.(string); ok {
+			for _, tok := range taint.Extract(text) {
+				sess.AddTrusted(tok.Key())
+			}
+		}
+	case "on_context", "on_tool_result":
+		// A SANITISE may retain values from the original content.
+		text, tool := untrustedText(rc)
+		src := state.TaintSource{Hook: rc.HookType, Tool: tool}
+		for _, tok := range taint.Extract(text) {
+			sess.AddUntrusted(tok.Key(), src)
+		}
+	}
 }
 
 // untrustedText returns the content of an on_context or on_tool_result

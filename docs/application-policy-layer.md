@@ -57,8 +57,18 @@ The sidecar keeps each session's state in memory (`state.TTLStore`): the
 declared task scope, the values for tainting, and request counters. A session
 expires after `session.ttl_seconds` without a call (default 1800). At most
 `session.max_sessions` are held (default 10000); at the cap, expired sessions
-are swept first and then the least recently seen is evicted. Evicting a session
-forgets its scope and tainting, so size the cap for your concurrency.
+are swept first and then the least recently seen is evicted.
+
+Both SDKs register each managed session with `on_session_start` and attach the
+sidecar-issued handle to later requests. Expiry, eviction, and a sidecar
+restart invalidate that handle and cause the next request to raise
+`SessionStateError`. Start a new agent run with a new session and rebuild its
+context through the normal hooks.
+
+Upgrade the sidecar before using managed sessions with an updated SDK. Managed
+sessions use request frame version 2, so an older sidecar rejects their
+requests. Direct sessionless hooks and older clients continue to use frame
+version 1 and their existing behavior.
 
 Policies read the session as `input.state`:
 
@@ -76,8 +86,8 @@ Policies read the session as `input.state`:
 
 ## Task scope
 
-Declared once per session through the `on_task` hook, which `session()` sends
-for you:
+The SDK passes the task scope to `on_session_start` during registration.
+Legacy clients declare scope through `on_task`.
 
 - `allowed_tools` — the tools the task may call.
 - `tool_constraints` — per tool, per argument, any of `allowed` (a list of
@@ -129,7 +139,7 @@ ways matches.
 | Request | Values become |
 |---|---|
 | `on_prompt` | trusted: the user's own request |
-| `on_task` `trusted_values` | trusted |
+| Task scope `trusted_values` | trusted |
 | `on_context`, `on_tool_result` | untrusted, tagged with the hook and producing tool. SANITISE is recorded too, since over-tainting can only block more |
 | anything BLOCKed | nothing: the agent never saw blocked content, and values in a blocked request are never trusted |
 

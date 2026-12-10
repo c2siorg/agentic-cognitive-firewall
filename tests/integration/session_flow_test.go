@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/acf-sdk/sidecar/internal/transport"
 )
 
 // sendIn fires one request in a session and returns the decision name.
@@ -96,5 +98,41 @@ func TestSessionFlow_ToolResultsInASession(t *testing.T) {
 	}
 	if got := sendIn(t, sid, "on_tool_result", injected, nil); got != "SANITISE" {
 		t.Errorf("injected tool result: got %s, want SANITISE", got)
+	}
+}
+
+func TestSessionFlow_ManagedSession(t *testing.T) {
+	id := newSessionID("managed")
+	register := payloadCase{
+		HookType: "on_session_start", Provenance: "developer", SessionID: id,
+		Payload: json.RawMessage(`{"allowed_tools":["search"]}`),
+	}
+	resp := sendFrame(t, register, transport.ManagedSessionVersion)
+	var ack struct {
+		Protocol int    `json:"session_protocol"`
+		Handle   string `json:"session_handle"`
+	}
+	if err := json.Unmarshal(resp.SanitisedPayload, &ack); err != nil ||
+		resp.Decision != transport.DecisionAllow || ack.Protocol != 1 || len(ack.Handle) != 32 {
+		t.Fatalf("registration response = %+v, acknowledgement = %+v, err = %v", resp, ack, err)
+	}
+
+	call := payloadCase{HookType: "on_tool_call", Provenance: "agent", SessionID: id, SessionHandle: ack.Handle}
+	call.Payload = json.RawMessage(`{"name":"search","params":{"query":"weather"}}`)
+	if got := sendFrame(t, call, transport.ManagedSessionVersion); got.Decision != transport.DecisionAllow {
+		t.Fatalf("live managed request = %+v, want ALLOW", got)
+	}
+	call.Payload = json.RawMessage(`{"name":"calculator","params":{"expression":"1+1"}}`)
+	if got := sendFrame(t, call, transport.ManagedSessionVersion); got.Decision != transport.DecisionBlock {
+		t.Fatalf("out of scope request = %+v, want BLOCK", got)
+	}
+	call.SessionID = newSessionID("missing")
+	if got := sendFrame(t, call, transport.ManagedSessionVersion); got.Decision != transport.DecisionBlock ||
+		string(got.SanitisedPayload) != `{"session_error":"unavailable"}` {
+		t.Fatalf("missing session = %+v, want explicit session failure", got)
+	}
+	call.SessionID, call.SessionHandle = "", ""
+	if got := sendFrame(t, call, transport.VersionByte); got.Decision != transport.DecisionAllow {
+		t.Fatalf("sessionless request = %+v, want ALLOW", got)
 	}
 }

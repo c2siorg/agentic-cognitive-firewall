@@ -69,31 +69,22 @@ class Session:
             )
         self._firewall = firewall
         self.id = sid
-        self.scope: dict[str, Any] | None = None
-
+        scope: dict[str, Any] = {}
         if allowed_tools is None:
             if trusted_values is not None or tool_constraints is not None:
                 raise FirewallError(
                     "trusted_values and tool_constraints need allowed_tools: "
                     "a task scope starts from the tools it allows"
                 )
-            return
+        else:
+            scope["allowed_tools"] = list(allowed_tools)
+            if trusted_values is not None:
+                scope["trusted_values"] = list(trusted_values)
+            if tool_constraints is not None:
+                scope["tool_constraints"] = tool_constraints
 
-        scope: dict[str, Any] = {"allowed_tools": list(allowed_tools)}
-        if trusted_values is not None:
-            scope["trusted_values"] = list(trusted_values)
-        if tool_constraints is not None:
-            scope["tool_constraints"] = tool_constraints
-        result = firewall._on_task(scope, session_id=sid)
-        decision = getattr(result, "decision", result)
-        if decision is not Decision.ALLOW:
-            # Fail loudly: an agent must never run believing it is scoped
-            # when the sidecar did not accept the scope.
-            raise FirewallError(
-                f"the sidecar rejected the task scope ({decision.name}); check that every "
-                "allowed tool is in its global allowlist and the constraints are well formed"
-            )
-        self.scope = scope
+        self._handle = firewall._open_session(scope, session_id=sid)
+        self.scope = scope or None
 
     def __enter__(self) -> "Session":
         return self
@@ -106,20 +97,20 @@ class Session:
 
     def on_prompt(self, text: str) -> Decision | SanitiseResult:
         """Evaluate a user prompt in this session. See Firewall.on_prompt."""
-        return self._firewall._on_prompt(text, session_id=self.id)
+        return self._firewall._on_prompt(text, session_id=self.id, session_handle=self._handle)
 
     def on_context(self, chunks: list[str]) -> list[ChunkResult]:
         """Evaluate retrieved chunks in this session. See Firewall.on_context."""
-        return self._firewall._on_context(chunks, session_id=self.id)
+        return self._firewall._on_context(chunks, session_id=self.id, session_handle=self._handle)
 
     def on_tool_call(self, name: str, params: dict[str, Any]) -> Decision | SanitiseResult:
         """Evaluate a tool call in this session. See Firewall.on_tool_call."""
-        return self._firewall._on_tool_call(name, params, session_id=self.id)
+        return self._firewall._on_tool_call(name, params, session_id=self.id, session_handle=self._handle)
 
     def on_memory(self, key: str, value: str, op: str = "write") -> Decision | SanitiseResult:
         """Evaluate a memory read or write in this session. See Firewall.on_memory."""
-        return self._firewall._on_memory(key, value, op, session_id=self.id)
+        return self._firewall._on_memory(key, value, op, session_id=self.id, session_handle=self._handle)
 
     def on_tool_result(self, tool: str, result: Any) -> Decision | SanitiseResult:
         """Evaluate a tool's output in this session. See Firewall.on_tool_result."""
-        return self._firewall._on_tool_result(tool, result, session_id=self.id)
+        return self._firewall._on_tool_result(tool, result, session_id=self.id, session_handle=self._handle)

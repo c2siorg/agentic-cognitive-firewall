@@ -87,7 +87,7 @@ func TestDecodeRequest_BadMagic(t *testing.T) {
 func TestDecodeRequest_BadVersion(t *testing.T) {
 	s := testSigner(t)
 	frame, _ := EncodeRequest([]byte(`{}`), s)
-	frame[1] = 0x02
+	frame[1] = 0x03
 
 	_, err := DecodeRequest(bytes.NewReader(frame))
 	if err != ErrBadVersion {

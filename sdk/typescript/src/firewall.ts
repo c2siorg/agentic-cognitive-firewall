@@ -12,15 +12,18 @@
  *   session(scope?)              a sequence of calls the sidecar treats as one run
  */
 import { Session } from "./session";
+import { MANAGED_SESSION_VERSION, VERSION } from "./frame";
 import { DEFAULT_SOCKET_PATH, Transport } from "./transport";
 import {
   ChunkResult,
   Decision,
   decisionFromByte,
   FirewallError,
+  FrameError,
   HookResult,
   isSanitised,
   SanitiseResult,
+  SessionStateError,
   TaskScope,
 } from "./models";
 
@@ -76,10 +79,10 @@ export class Firewall {
   // ── shared with Session ─────────────────────────────────────────────────
 
   /** @internal */
-  async context(chunks: string[], sessionId: string): Promise<ChunkResult[]> {
+  async context(chunks: string[], sessionId: string, sessionHandle?: string): Promise<ChunkResult[]> {
     const results: ChunkResult[] = [];
     for (const chunk of chunks) {
-      const result = await this.call("on_context", chunk, "rag", sessionId);
+      const result = await this.call("on_context", chunk, "rag", sessionId, sessionHandle);
       results.push(
         isSanitised(result)
           ? { original: chunk, decision: Decision.SANITISE, sanitisedText: result.sanitisedText }
@@ -90,9 +93,9 @@ export class Firewall {
   }
 
   /** @internal */
-  async toolResult(tool: string, result: unknown, sessionId: string): Promise<HookResult> {
+  async toolResult(tool: string, result: unknown, sessionId: string, sessionHandle?: string): Promise<HookResult> {
     const text = typeof result === "string" ? result : JSON.stringify(result);
-    const decision = await this.call("on_tool_result", { tool, result: text }, "tool_output", sessionId);
+    const decision = await this.call("on_tool_result", { tool, result: text }, "tool_output", sessionId, sessionHandle);
     if (isSanitised(decision) && decision.sanitisedText) {
       // The sidecar wraps a sanitised object payload as {"sanitised": text}.
       try {
@@ -105,8 +108,64 @@ export class Firewall {
     return decision;
   }
 
+  /** @internal Register a session and require a handle from a compatible sidecar. */
+  async openSession(scope: Record<string, unknown>, sessionId: string): Promise<string> {
+    let response;
+    try {
+      response = await this.send("on_session_start", scope, "developer", sessionId, MANAGED_SESSION_VERSION);
+    } catch (error) {
+      if (error instanceof FrameError) {
+        throw new FirewallError("the sidecar did not acknowledge managed session registration");
+      }
+      throw error;
+    }
+    if (decisionFromByte(response.decision) !== Decision.ALLOW) {
+      throw new FirewallError("the sidecar rejected the task scope or session registration");
+    }
+    try {
+      const ack = JSON.parse(response.sanitisedPayload.toString("utf8"));
+      if (ack?.session_protocol === 1 && typeof ack.session_handle === "string" &&
+          /^[0-9a-f]{32}$/.test(ack.session_handle)) {
+        return ack.session_handle;
+      }
+    } catch {
+      // A malformed response does not acknowledge registration.
+    }
+    throw new FirewallError("the sidecar did not acknowledge managed session registration");
+  }
+
   /** @internal Send one hook request and decode the decision. */
-  async call(hookType: string, payload: unknown, provenance: string, sessionId: string): Promise<HookResult> {
+  async call(
+    hookType: string,
+    payload: unknown,
+    provenance: string,
+    sessionId: string,
+    sessionHandle?: string,
+  ): Promise<HookResult> {
+    const version = sessionHandle ? MANAGED_SESSION_VERSION : VERSION;
+    const response = await this.send(hookType, payload, provenance, sessionId, version, sessionHandle);
+    const decision = decisionFromByte(response.decision);
+    if (sessionHandle && decision === Decision.BLOCK &&
+        response.sanitisedPayload.toString("utf8") === '{"session_error":"unavailable"}') {
+      throw new SessionStateError("sidecar session state is unavailable; start a new agent run");
+    }
+    if (decision !== Decision.SANITISE) return decision;
+    const result: SanitiseResult = {
+      decision: Decision.SANITISE,
+      sanitisedPayload: response.sanitisedPayload,
+      sanitisedText: response.sanitisedPayload.length ? response.sanitisedPayload.toString("utf8") : null,
+    };
+    return result;
+  }
+
+  private send(
+    hookType: string,
+    payload: unknown,
+    provenance: string,
+    sessionId: string,
+    version: number,
+    sessionHandle?: string,
+  ) {
     const context = {
       score: 0.0,
       signals: [],
@@ -115,15 +174,8 @@ export class Firewall {
       hook_type: hookType,
       payload,
       state: null,
+      session_handle: sessionHandle,
     };
-    const response = await this.transport.send(Buffer.from(JSON.stringify(context), "utf8"));
-    const decision = decisionFromByte(response.decision);
-    if (decision !== Decision.SANITISE) return decision;
-    const result: SanitiseResult = {
-      decision: Decision.SANITISE,
-      sanitisedPayload: response.sanitisedPayload,
-      sanitisedText: response.sanitisedPayload.length ? response.sanitisedPayload.toString("utf8") : null,
-    };
-    return result;
+    return this.transport.send(Buffer.from(JSON.stringify(context), "utf8"), version);
   }
 }

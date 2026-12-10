@@ -31,6 +31,12 @@ type RiskContext struct {
 	// SessionID identifies the agent session. Used by the v2 state store.
 	SessionID string `json:"session_id"`
 
+	// SessionHandle identifies a particular managed session lifetime.
+	SessionHandle string `json:"session_handle,omitempty"`
+
+	// SessionUnavailable is set by the session stage for terminal state loss.
+	SessionUnavailable bool `json:"-"`
+
 	// HookType identifies which hook fired: "on_prompt", "on_context",
 	// "on_tool_call", or "on_memory". Used by the policy engine to select
 	// the correct Rego file.
