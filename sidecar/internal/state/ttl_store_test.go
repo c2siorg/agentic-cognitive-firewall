@@ -117,3 +117,84 @@ func TestNewTTLStore_StopIsIdempotent(t *testing.T) {
 	s.Stop()
 	s.Stop()
 }
+
+func TestTTLStore_GetDoesNotChangeEvictionOrder(t *testing.T) {
+	s, _ := newTestStore(time.Minute, 2)
+	update := func(sess *Session) { sess.Requests++ }
+
+	s.Update("oldest", update)
+	s.Update("newer", update)
+	if s.Get("oldest") == nil {
+		t.Fatal("expected oldest session to be live")
+	}
+	// Entries updated at the same clock tick are ordered by update order.
+	s.Update("new", update)
+	if s.Get("oldest") != nil || s.Get("newer") == nil || s.Evicted() != 1 {
+		t.Fatal("expected only the oldest live session to be evicted")
+	}
+}
+
+func TestTTLStore_ExpiredReplacementAndSweepKeepIndexInSync(t *testing.T) {
+	s, clock := newTestStore(time.Minute, 3)
+	update := func(sess *Session) { sess.Requests++ }
+
+	s.Update("replaced", update)
+	s.Update("expired", update)
+	clock.advance(30 * time.Second)
+	s.Update("still-live", update)
+	clock.advance(30 * time.Second)
+	s.Update("replaced", update)
+	s.mu.Lock()
+	s.sweepLocked(clock.now())
+	s.mu.Unlock()
+
+	if got := s.Get("replaced"); got == nil || got.Requests != 1 {
+		t.Fatalf("expired ID should start a fresh session, got %+v", got)
+	}
+	if s.Get("expired") != nil || s.Get("still-live") == nil || s.Len() != 2 || s.Evicted() != 0 {
+		t.Fatal("sweep should have removed only the expired entries")
+	}
+	s.Update("third", update)
+	s.Update("fourth", update)
+	if s.Get("still-live") != nil || s.Get("replaced") == nil || s.Evicted() != 1 {
+		t.Fatal("the next capacity eviction should remove the oldest remaining entry")
+	}
+}
+
+func BenchmarkTTLStore(b *testing.B) {
+	for _, capacity := range []int{100, 1000, 10000} {
+		ids := make([]string, 2*capacity)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("session-%d", i)
+		}
+		for _, churn := range []bool{false, true} {
+			label := "update"
+			if churn {
+				label = "churn"
+			}
+			b.Run(fmt.Sprintf("%s/capacity=%d", label, capacity), func(b *testing.B) {
+				s, clock := newTestStore(time.Hour, capacity)
+				update := func(sess *Session) { sess.Requests++ }
+				for i := 0; i < capacity; i++ {
+					clock.advance(time.Nanosecond)
+					s.Update(ids[i], update)
+				}
+
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					clock.advance(time.Nanosecond)
+					index := i % capacity
+					if churn {
+						index = (i + capacity) % len(ids)
+					}
+					s.Update(ids[index], update)
+				}
+				b.StopTimer()
+				if churn && s.Evicted() != b.N {
+					b.Fatalf("got %d evictions, want %d", s.Evicted(), b.N)
+				}
+			})
+		}
+	}
+}

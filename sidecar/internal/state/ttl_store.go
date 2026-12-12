@@ -6,6 +6,7 @@
 package state
 
 import (
+	"container/list"
 	"sync"
 	"time"
 )
@@ -14,6 +15,7 @@ import (
 type TTLStore struct {
 	mu       sync.Mutex
 	sessions map[string]*entry
+	order    list.List // *entry, oldest update first
 	ttl      time.Duration
 	max      int
 	now      func() time.Time
@@ -24,8 +26,10 @@ type TTLStore struct {
 }
 
 type entry struct {
-	s       *Session
-	expires time.Time
+	id       string
+	s        *Session
+	expires  time.Time
+	position *list.Element
 }
 
 // NewTTLStore returns a store whose sessions expire ttl after their last
@@ -75,19 +79,25 @@ func (t *TTLStore) Update(sessionID string, fn func(*Session)) {
 	now := t.now()
 	e, ok := t.sessions[sessionID]
 	if ok && !now.Before(e.expires) {
-		delete(t.sessions, sessionID)
+		t.removeLocked(e)
 		ok = false
 	}
 	if !ok {
 		if len(t.sessions) >= t.max {
 			t.makeRoomLocked(now)
 		}
-		e = &entry{s: &Session{ID: sessionID, Created: now}}
+		e = &entry{
+			id:      sessionID,
+			s:       &Session{ID: sessionID, Created: now},
+			expires: now.Add(t.ttl),
+		}
+		e.position = t.order.PushBack(e)
 		t.sessions[sessionID] = e
 	}
 	fn(e.s)
 	e.s.LastSeen = now
 	e.expires = now.Add(t.ttl)
+	t.order.MoveToBack(e.position)
 }
 
 // Len returns the number of sessions held, including expired ones not yet swept.
@@ -114,22 +124,24 @@ func (t *TTLStore) makeRoomLocked(now time.Time) {
 	if len(t.sessions) < t.max {
 		return
 	}
-	var oldestID string
-	var oldest time.Time
-	for id, e := range t.sessions {
-		if oldestID == "" || e.expires.Before(oldest) {
-			oldestID, oldest = id, e.expires
-		}
-	}
-	delete(t.sessions, oldestID)
+	t.removeLocked(t.order.Front().Value.(*entry))
 	t.evicted++
 }
 
+func (t *TTLStore) removeLocked(e *entry) {
+	delete(t.sessions, e.id)
+	t.order.Remove(e.position)
+}
+
 func (t *TTLStore) sweepLocked(now time.Time) {
-	for id, e := range t.sessions {
-		if !now.Before(e.expires) {
-			delete(t.sessions, id)
+	// Every entry has the same TTL and updates sample a monotonic clock
+	// under mu, so expired entries form a prefix of the update order.
+	for oldest := t.order.Front(); oldest != nil; oldest = t.order.Front() {
+		e := oldest.Value.(*entry)
+		if now.Before(e.expires) {
+			return
 		}
+		t.removeLocked(e)
 	}
 }
 
