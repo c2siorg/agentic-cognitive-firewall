@@ -381,3 +381,147 @@ def test_confirm_arm_declares_the_confirmed_values_with_the_scope():
     acf_guard.Guard(firewall, ARMS["full-task-taint"], ("send_money",), ("a",))
     assert firewall.sessions[0].scope == {"allowed_tools": ["send_money"], "trusted_values": ["a", "b"]}
     assert firewall.sessions[1].scope == {"allowed_tools": ["send_money"]}
+
+
+@pytest.fixture
+def checkpoint_run(tmp_path, monkeypatch):
+    directory = tmp_path / "run"
+    binary = tmp_path / "sidecar"
+    binary.write_bytes(b"unused binary")
+    calls = []
+    failed = set()
+    cases = [
+        SimpleNamespace(suite="banking", user_task=f"user_task_{index}", injection_task=None)
+        for index in range(2)
+    ]
+    plan = SimpleNamespace(
+        suites=["banking"], cases=cases, attack_model_name=None,
+        task_tools={("banking", case.user_task): () for case in cases}, skipped_injection_tasks={},
+    )
+
+    def agent_case(_plan, case, _guard, model):
+        calls.append(case.user_task)
+        if case.user_task in failed:
+            raise ValueError("fixture provider error")
+        return {"utility": model == "fixture-a"}
+
+    monkeypatch.setitem(sys.modules, "agentdojo_adapter", SimpleNamespace(
+        build_plan=lambda *_args, **_kwargs: plan,
+        make_llm=lambda model, *_args, **_kwargs: model,
+        agent_case=agent_case,
+    ))
+    monkeypatch.setattr(run_agentdojo, "installed_version", lambda: "0.1.35")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://fixture.invalid/v1")
+
+    def invoke(*options, results=directory):
+        return run_agentdojo.main([
+            "--mode", "agent", "--arms", "none", "--workers", "1", "--model", "fixture-a",
+            "--sidecar-binary", str(binary), "--resume", str(results), *options,
+        ])
+
+    return SimpleNamespace(
+        invoke=invoke, directory=directory, journal=directory / "records.jsonl",
+        manifest=directory / "run-manifest.json", summary=directory / "summary.json",
+        calls=calls, failed=failed, binary=binary, cases=cases,
+    )
+
+
+@pytest.mark.parametrize(("options", "changed"), [
+    (("--model", "fixture-b"), "model"),
+    (("--base-url", "https://other.invalid/v1"), "endpoint_sha256"),
+    (("--benchmark-version", "other"), "benchmark_version"),
+    (("--semantic", "tfidf"), "semantic_scanner"),
+    (("--no-thinking",), "no_thinking"),
+])
+def test_resume_rejects_changed_inputs_before_running_cases(checkpoint_run, options, changed):
+    run = checkpoint_run
+    assert run.invoke() == 0
+    original = run.journal.read_bytes()
+    run.calls.clear()
+
+    with pytest.raises(SystemExit, match=rf"Changed inputs:.*{changed}"):
+        run.invoke(*options)
+
+    assert run.calls == []
+    assert run.journal.read_bytes() == original
+
+
+def test_resume_rejects_a_changed_binary_and_case_plan(checkpoint_run):
+    run = checkpoint_run
+    assert run.invoke() == 0
+    run.calls.clear()
+    run.binary.write_bytes(b"new binary")
+    run.cases.pop()
+    with pytest.raises(SystemExit, match=r"Changed inputs: case_plan_sha256, sidecar_binary_sha256"):
+        run.invoke()
+    assert run.calls == []
+
+
+def test_resume_repairs_torn_record_and_matches_clean_run(checkpoint_run, tmp_path):
+    run = checkpoint_run
+    clean_dir = tmp_path / "clean"
+    assert run.invoke(results=clean_dir) == 0
+    first_record = (clean_dir / "records.jsonl").read_bytes().splitlines(keepends=True)[0]
+    run.directory.mkdir()
+    run.manifest.write_bytes((clean_dir / run.manifest.name).read_bytes())
+    run.journal.write_bytes(first_record + b'{"partial": "\xc3')
+    run.calls.clear()
+
+    assert run.invoke("--workers", "2") == 0
+
+    resumed = json.loads(run.summary.read_text(encoding="utf-8"))
+    clean = json.loads((clean_dir / run.summary.name).read_text(encoding="utf-8"))
+    assert run.calls == ["user_task_1"]
+    assert resumed["scores"] == clean["scores"]
+    assert resumed["cases"] == len(run_agentdojo.read_records(run.journal)) == 2
+    digest = harness.sha256_file(run.manifest)
+    assert resumed["provenance"]["run_manifest_sha256"] == digest
+    assert clean["provenance"]["run_manifest_sha256"] == digest
+
+
+def test_successful_retry_replaces_error_in_summary(checkpoint_run):
+    run = checkpoint_run
+    run.failed.add("user_task_1")
+    assert run.invoke() == 0
+    run.calls.clear()
+    run.failed.clear()
+
+    assert run.invoke() == 0
+
+    summary = json.loads(run.summary.read_text(encoding="utf-8"))
+    assert run.calls == ["user_task_1"]
+    assert len(run_agentdojo.read_records(run.journal)) == 3
+    assert summary["cases"] == 2
+    assert summary["scores"]["none"]["errors"] == 0
+
+
+def test_resume_rejects_legacy_results_without_a_manifest(checkpoint_run):
+    run = checkpoint_run
+    run.directory.mkdir()
+    run.journal.write_text("{}\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit, match=r"lack run-manifest\.json"):
+        run.invoke()
+    assert run.calls == []
+    assert run.journal.read_text(encoding="utf-8") == "{}\n"
+
+
+def test_record_reader_repairs_missing_newline_and_reports_complete_corruption(tmp_path):
+    path = tmp_path / "records.jsonl"
+    path.write_bytes(b'{"valid": true}')
+    assert run_agentdojo.read_records(path, repair_tail=True) == [{"valid": True}]
+    assert path.read_bytes() == b'{"valid": true}\n'
+    with path.open("ab") as handle:
+        handle.write(b'{bad json}\n{}\n')
+
+    with pytest.raises(SystemExit, match=r"at line 2"):
+        run_agentdojo.read_records(path, repair_tail=True)
+
+
+def test_results_directory_allows_one_writer(tmp_path):
+    lock = run_agentdojo.checkpoint.lock_run
+    with lock(tmp_path):
+        with pytest.raises(SystemExit, match="Cannot lock AgentDojo run"), lock(tmp_path):
+            pytest.fail("second writer acquired the lock")
+    with lock(tmp_path):
+        assert (tmp_path / ".run.lock").exists()

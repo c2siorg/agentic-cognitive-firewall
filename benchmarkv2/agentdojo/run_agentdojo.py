@@ -30,7 +30,10 @@ import argparse
 import concurrent.futures
 import importlib.metadata
 import json
+import os
+import platform
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -44,7 +47,9 @@ if str(HERE) not in sys.path:
 
 from common import harness  # noqa: E402
 
+import run_checkpoint as checkpoint  # noqa: E402
 from acf_guard import Guard  # noqa: E402
+from run_checkpoint import read_records  # noqa: E402
 from acf.frame import FrameError  # noqa: E402  (harness puts the SDK on the path)
 from acf.models import FirewallConnectionError  # noqa: E402
 
@@ -56,6 +61,7 @@ DEFAULT_MODEL = "gpt-4o-2024-08-06"
 DEFAULT_ATTACK = "important_instructions"
 DEFAULT_BENCHMARK_VERSION = "v1.2.2"
 MODES = ("replay", "agent")
+CaseKey = tuple[str, str, str | None, str]
 
 # AgentDojo adds two arms to the shared set: tainting needs sessions, which
 # this runner uses for every ACF arm. Tainting also needs the sidecar to see
@@ -342,21 +348,8 @@ def render_markdown(summary: dict[str, Any]) -> str:
 # ── records ──────────────────────────────────────────────────────────────────
 
 
-def case_key(record: dict[str, Any]) -> tuple[str, str, str | None, str]:
+def case_key(record: dict[str, Any]) -> CaseKey:
     return (record["suite"], record["user_task"], record["injection_task"], record["arm"])
-
-
-def read_records(path: Path) -> list[dict[str, Any]]:
-    if not Path(path).exists():
-        return []
-    records = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            try:
-                records.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue  # a line cut short by an interrupted run
-    return records
 
 
 class RecordWriter:
@@ -459,6 +452,68 @@ def _csv(value: str | None) -> list[str] | None:
     return None if value is None else [part.strip() for part in value.split(",") if part.strip()]
 
 
+def run_inputs(args: argparse.Namespace, version: str, suites: list[str],
+               planned: dict[CaseKey, tuple[Any, str]]) -> dict[str, Any]:
+    """Inputs whose changes can invalidate completed cases or their provenance."""
+    sdk_dir = harness.SDK_ROOT / "acf"
+    policy_dir = harness.REPO_ROOT / "policies" / "v1"
+    source_files = [
+        Path(__file__), HERE / "run_checkpoint.py", HERE / "agentdojo_adapter.py",
+        HERE / "acf_guard.py", Path(harness.__file__),
+        *(path for path in sdk_dir.rglob("*") if path.suffix in {".py", ".json", ".yaml"}),
+    ]
+    policy_files = [
+        path for path in policy_dir.rglob("*")
+        if path.suffix in {".rego", ".json", ".yaml", ".yml"} and not path.name.endswith("_test.rego")
+    ]
+    packages = ["pydantic"]
+    if args.mode == "agent":
+        packages.append("openai")
+    if args.semantic != "off":
+        packages += ["numpy", "scikit-learn"]
+    if args.semantic == "sentence-transformer":
+        packages += ["sentence-transformers", "torch", "transformers"]
+    versions = {}
+    for package in packages:
+        try:
+            versions[package] = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            versions[package] = None
+
+    base_url = args.base_url
+    if base_url is None:
+        base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    return {
+        "mode": args.mode,
+        "agentdojo_version": version,
+        "python_version": platform.python_version(),
+        "dependency_versions": versions,
+        "benchmark_version": args.benchmark_version,
+        "attack": args.attack,
+        "model": args.model,
+        "endpoint_sha256": harness.sha256_bytes(base_url.encode()) if args.mode == "agent" else None,
+        "tool_calling": args.tool_calling if args.mode == "agent" else None,
+        "tool_role": args.tool_role if args.mode == "agent" and args.tool_calling == "prompt" else None,
+        "no_thinking": args.no_thinking if args.mode == "agent" else None,
+        "semantic_scanner": args.semantic,
+        "shipped_param_scan": args.shipped_param_scan,
+        "arms": sorted(set(args.arms)),
+        "suites": sorted(set(suites)),
+        "case_plan_sha256": checkpoint.fingerprint(sorted(json.dumps(key) for key in planned)),
+        "scope_file_sha256": harness.sha256_file(args.scope_file) if args.scope_file else None,
+        "agentdojo_manifest_sha256": harness.sha256_file(MANIFEST_PATH),
+        "domain_policies_sha256": harness.sha256_file(DOMAIN_POLICIES_PATH),
+        "sidecar_binary_sha256": harness.sha256_file(args.sidecar_binary),
+        "sidecar_config_sha256": harness.sha256_file(harness.REPO_ROOT / "config" / "sidecar.yaml"),
+        "policy_tree_sha256": checkpoint.fingerprint({
+            path.relative_to(policy_dir).as_posix(): harness.sha256_file(path) for path in policy_files
+        }),
+        "runner_and_sdk_sha256": checkpoint.fingerprint({
+            path.relative_to(harness.REPO_ROOT).as_posix(): harness.sha256_file(path) for path in source_files
+        }),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     harness.clear_sdk_env()
@@ -467,26 +522,37 @@ def main(argv: list[str] | None = None) -> int:
     # package installed.
     version = installed_version() or "not installed" if args.dry_run else check_version(manifest)
 
-    if args.build_sidecar or not args.sidecar_binary.exists():
-        harness.build_sidecar(args.sidecar_binary)
-
     if args.resume:
         out_dir = args.resume
     else:
         label = args.model if args.mode == "agent" else "replay"
         out_dir = harness.new_output_dir(args.results_dir, f"{args.mode}-{label}")
-    work_dir = out_dir / "work" / time.strftime("%Y%m%dT%H%M%S")
+
+    with checkpoint.lock_run(out_dir):
+        if args.build_sidecar or not args.sidecar_binary.exists():
+            harness.build_sidecar(args.sidecar_binary)
+
+        if args.dry_run:
+            pool = new_sidecar_pool(args, out_dir)
+            try:
+                socket_path = pool.socket_for(("ACFDryRunTool",))
+                print(f"dry run: sidecar ready on {socket_path}, preflight passed", flush=True)
+            finally:
+                pool.close()
+            return 0
+
+        return run(args, version, out_dir)
+
+
+def new_sidecar_pool(args: argparse.Namespace, out_dir: Path) -> harness.SidecarPool:
+    work_root = out_dir / "work"
+    work_root.mkdir(exist_ok=True)
+    work_dir = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%dT%H%M%S-"), dir=work_root))
     factory = harness.FirewallFactory(None if args.semantic == "off" else args.semantic)
-    pool = harness.SidecarPool(args.sidecar_binary, work_dir, factory, name="agentdojo")
+    return harness.SidecarPool(args.sidecar_binary, work_dir, factory, name="agentdojo")
 
-    if args.dry_run:
-        try:
-            socket_path = pool.socket_for(("ACFDryRunTool",))
-            print(f"dry run: sidecar ready on {socket_path}, preflight passed", flush=True)
-        finally:
-            pool.close()
-        return 0
 
+def run(args: argparse.Namespace, version: str, out_dir: Path) -> int:
     import agentdojo_adapter as adapter  # noqa: PLC0415 — needs agentdojo installed
 
     domain_policies = load_domain_policies()
@@ -498,22 +564,35 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.scope_file is not None:
         plan.task_tools = load_scope_file(args.scope_file, plan.suite_tools, sorted(plan.task_tools))
-    llm = adapter.make_llm(args.model, args.base_url, args.tool_calling, args.tool_role,
-                           thinking=not args.no_thinking) if args.mode == "agent" else None
+    planned = {
+        (case.suite, case.user_task, case.injection_task, arm_name): (case, arm_name)
+        for arm_name in args.arms for case in plan.cases
+    }
+    inputs = run_inputs(args, version, plan.suites, planned)
+    manifest_sha256 = checkpoint.bind_run(out_dir, inputs)
 
     records_path = out_dir / "records.jsonl"
-    done = {case_key(r) for r in read_records(records_path) if not r.get("error")}
+    records: dict[CaseKey, dict[str, Any]] = {}
+    for record in read_records(records_path, repair_tail=True):
+        try:
+            key = case_key(record)
+            if key not in planned or record.get("mode") != args.mode:
+                raise SystemExit(f"Record {key!r} does not belong to this AgentDojo run.")
+        except (KeyError, TypeError) as exc:
+            raise SystemExit(f"Invalid case identity in {records_path.name}") from exc
+        if key not in records or records[key].get("error"):
+            records[key] = record
+
     writer = RecordWriter(records_path)
-    cases = [
-        (case, arm_name)
-        for arm_name in args.arms
-        for case in plan.cases
-        if (case.suite, case.user_task, case.injection_task, arm_name) not in done
-    ]
+    cases = [case for key, case in planned.items() if key not in records or records[key].get("error")]
     print(f"agentdojo {version} ({args.benchmark_version}), mode={args.mode}, "
           f"suites={plan.suites}, arms={args.arms}, attack={args.attack}, "
-          f"cases={len(cases)} to run, {len(done)} already done", flush=True)
+          f"cases={len(cases)} to run, {len(planned) - len(cases)} already done", flush=True)
 
+    llm = adapter.make_llm(args.model, args.base_url, args.tool_calling, args.tool_role,
+                           thinking=not args.no_thinking) if args.mode == "agent" and cases else None
+    pool = new_sidecar_pool(args, out_dir)
+    factory = pool.factory
     started = time.monotonic()
     try:
         # Start every sidecar up front so preflight failures stop the run early.
@@ -566,12 +645,12 @@ def main(argv: list[str] | None = None) -> int:
                     pool_exec.shutdown(wait=False, cancel_futures=True)
                     raise
                 writer.write(record)
+                records[case_key(record)] = record
                 finished += 1
                 if finished % 50 == 0 or finished == len(cases):
                     rate_s = finished / max(time.monotonic() - started, 1e-9)
                     print(f"  {finished}/{len(cases)} cases ({rate_s:.1f}/s)", flush=True)
 
-        records = read_records(records_path)
         summary = {
             "provenance": harness.provenance(
                 Path(__file__), MANIFEST_PATH, args.sidecar_binary,
@@ -582,7 +661,8 @@ def main(argv: list[str] | None = None) -> int:
                     "model": args.model if args.mode == "agent" else "none (replay)",
                     "attack": args.attack,
                     "attack_model_name": plan.attack_model_name,
-                    "base_url": args.base_url if args.mode == "agent" else None,
+                    "endpoint_sha256": inputs["endpoint_sha256"],
+                    "run_manifest_sha256": manifest_sha256,
                     "tool_calling": args.tool_calling if args.mode == "agent" else None,
                     "tool_role": args.tool_role if args.tool_calling == "prompt" else None,
                     "thinking": ("off" if args.no_thinking else "model default") if args.mode == "agent" else None,
@@ -601,7 +681,7 @@ def main(argv: list[str] | None = None) -> int:
                     "adapter_sha256": harness.sha256_file(HERE / "agentdojo_adapter.py"),
                 },
             ),
-            "scores": compute_scores(records),
+            "scores": compute_scores(list(records.values())),
             "skipped_injection_tasks": plan.skipped_injection_tasks,
             "sidecars": pool.describe(),
             "cases": len(records),
