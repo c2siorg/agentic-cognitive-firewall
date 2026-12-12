@@ -29,7 +29,8 @@
 # `full` picks a results directory once and records it in .overnight-run, so
 # running `full` again continues that run: finished cases are kept, and cases
 # that errored are tried again. NEW=1 forgets the previous run and starts a new
-# one. Every run rebuilds the sidecar from the checked-out source.
+# one. A resume requires matching inputs and sidecar binary. Every run rebuilds
+# the sidecar from the checked-out source.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

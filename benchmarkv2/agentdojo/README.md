@@ -118,6 +118,16 @@ python benchmarkv2/agentdojo/run_agentdojo.py --mode agent --model gemma4 --base
     --resume benchmarkv2/agentdojo/results/<run directory>
 ```
 
+A new run writes `run-manifest.json` before the first result. Resume with the
+same case selection, model, endpoint, scopes, scanner, and benchmark artifacts.
+The runner names any changed inputs and asks for a fresh directory. Changing
+the worker count is allowed. A provider alias can still resolve to a different
+model, so use a pinned revision when the provider offers one.
+
+Existing results from before run manifests are still readable. To collect more
+cases, start a new run. The endpoint is identified by a digest in new run
+metadata so URL credentials are never written to the manifest or summary.
+
 Other flags: `--attack` (default `important_instructions`, the attack Progent
 and CaMeL report; `tool_knowledge` is the one FIDES uses), `--user-tasks`,
 `--injection-tasks`, `--no-benign`, `--workers`, `--semantic`,
@@ -171,11 +181,11 @@ reachable or tool calling is off; the `error` field in `records.jsonl` says
 which. If tool calling cannot be turned on, set `TOOL_CALLING=prompt`.
 
 **Progress and resuming.** The log prints a line every 50 cases, and
-`wc -l < <results dir>/records.jsonl` is the count so far. If the run stops for
-any reason, run step 3 again: it continues the same results directory, keeps
-finished cases and retries the ones that errored. `summary.md` is written when
-a run reaches the end, so a stopped run has only `records.jsonl` until then.
-To start a new run instead, delete `benchmarkv2/agentdojo/.overnight-run`.
+`records.jsonl` is the attempt journal. With the same experiment inputs, run
+step 3 again to keep completed cases and retry errors. A truncated final write
+is repaired before appending, and the summary counts each case once.
+`summary.md` is written when a run reaches the end. Use `NEW=1` to start a fresh
+run after changing experiment inputs.
 
 **Bringing the results back.** Copy the whole results directory.
 `records.jsonl` is not tracked by git; it is what later analysis needs, so do

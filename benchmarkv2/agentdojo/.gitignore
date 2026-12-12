@@ -6,3 +6,5 @@ results/*/work/
 results/*/records.jsonl
 .overnight-run
 results/*/scores.jsonl
+results/*/.run.lock
+results/*/run-manifest.tmp
