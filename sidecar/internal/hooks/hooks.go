@@ -30,6 +30,10 @@ type Hook struct {
 	// Validate checks the payload's shape. The validate stage hard-blocks a
 	// payload it rejects. Nil when any non-nil payload is acceptable.
 	Validate func(payload any) error
+	// Confirmable marks a hook whose argument-taint blocks the user may
+	// resolve mid-session with on_confirm. A block for any other reason stays
+	// hard whatever this says.
+	Confirmable bool
 }
 
 var (

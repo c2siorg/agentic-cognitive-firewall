@@ -72,10 +72,14 @@ type OPAResult struct {
 
 // IsConfirmable reports whether a BLOCK verdict with reasons on hookType in
 // sessionID can be resolved mid-session via user confirmation (on_confirm).
-// Only session-scoped on_tool_call blocks caused exclusively by argument_taint
-// are confirmable; any other failed gate or signal keeps the block hard.
+// Only session-scoped blocks on a hook registered as Confirmable, caused
+// exclusively by argument_taint, are confirmable; any other failed gate or
+// signal keeps the block hard.
 func IsConfirmable(hookType, sessionID string, reasons []BlockReason) bool {
-	if hookType != "on_tool_call" || sessionID == "" || len(reasons) == 0 {
+	if sessionID == "" || len(reasons) == 0 {
+		return false
+	}
+	if h, ok := hooks.Lookup(hookType); !ok || !h.Confirmable {
 		return false
 	}
 	for _, r := range reasons {

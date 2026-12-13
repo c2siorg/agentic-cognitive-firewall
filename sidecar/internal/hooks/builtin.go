@@ -12,7 +12,9 @@ import (
 func init() {
 	Register(Hook{Name: "on_prompt", Policy: "acf.policy.prompt", Provenance: "user"})
 	Register(Hook{Name: "on_context", Policy: "acf.policy.context", Provenance: "rag", Input: contextInput})
-	Register(Hook{Name: "on_tool_call", Policy: "acf.policy.tool", Provenance: "agent", Input: toolCallInput})
+	// A tool call blocked only because an argument repeats an untrusted value
+	// can be confirmed by the user mid-session (see on_confirm).
+	Register(Hook{Name: "on_tool_call", Policy: "acf.policy.tool", Provenance: "agent", Input: toolCallInput, Confirmable: true})
 	Register(Hook{Name: "on_memory", Policy: "acf.policy.memory", Provenance: "agent", Input: memoryInput})
 	// on_task declares a session's scope. It comes from the developer's code,
 	// not from content, hence its own provenance.
