@@ -388,7 +388,7 @@ def _guard(func: Callable, sessions: ACFSessions | None, raise_on_block: bool) -
             raise FirewallError(
                 f"{name} was called outside an Agent Kernel run; acf_tools needs its ToolContext"
             ) from exc
-        guard =(sessions or default_sessions()).get(context.session, context.agent)
+        guard = (sessions or default_sessions()).get(context.session, context.agent)
         if guard.on_tool_call(name, arguments(args, kwargs)) == Decision.BLOCK:
             if raise_on_block:
                 raise FirewallBlocked(f"ACF blocked {name}", hook="on_tool_call")
