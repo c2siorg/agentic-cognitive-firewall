@@ -49,6 +49,10 @@ the agent cannot read an unscreened copy of a sanitised result. Images, audio
 and binary resources cannot be screened and are withheld unless
 ``allow_unscreened=True``.
 
+The client wrapper screens ``read_resource`` and ``get_prompt`` results the
+same way, under the names ``read_resource`` and ``get_prompt``: both return
+text the server wrote for the agent to read.
+
 The client wrapper works with any object with an async ``call_tool``; building
 results and the proxy need the ``mcp`` package, version 2
 (``pip install 'mcp>=2'``). This module imports without it.
@@ -67,6 +71,11 @@ BLOCKED_CALL = "Blocked by policy: {tool} may not run with these arguments."
 WITHHELD_RESULT = "[The result of {tool} was withheld by policy.]"
 UNSCREENED_CONTENT = "[{kind} content from {tool} was withheld: ACF screens text only.]"
 UNAVAILABLE = "The firewall could not be reached, so {tool} was not run."
+
+# The names resource and prompt text is screened under. on_tool_result checks
+# them against trusted_tools like any tool name.
+RESOURCE_SOURCE = "read_resource"
+PROMPT_SOURCE = "get_prompt"
 
 
 def _types():
@@ -160,10 +169,111 @@ def screen_result(guard: Any, tool: str, result: Any, *, allow_unscreened: bool 
     return _rebuild(result, content, keep_structured)
 
 
+
+def _screen_text(guard: Any, source: str, texts: list[str]) -> Any:
+    """One on_tool_result over texts: None when admitted, else the replacement text."""
+    if not texts:
+        return None
+    decision = guard.on_tool_result(source, "\n".join(texts))
+    if isinstance(decision, SanitiseResult):
+        return decision.sanitised_text or ""
+    if decision == Decision.BLOCK:
+        return WITHHELD_RESULT.format(tool=source)
+    return None
+
+
+def screen_resource(guard: Any, result: Any, *, allow_unscreened: bool = False) -> Any:
+    """Screen an MCP ``ReadResourceResult`` with ``on_tool_result``.
+
+    The text of every content item is screened in one call, under the name
+    ``read_resource``. When the sidecar does not admit it, the first text item
+    carries the sanitised text or a withheld notice and the other text items
+    are dropped. Binary contents are withheld unless ``allow_unscreened``.
+    """
+    types = _types()
+    contents = list(result.contents or [])
+    texts = [c.text for c in contents if isinstance(getattr(c, "text", None), str)]
+    replacement = _screen_text(guard, RESOURCE_SOURCE, texts)
+    blobs = any(not isinstance(getattr(c, "text", None), str) for c in contents)
+    if replacement is None and (allow_unscreened or not blobs):
+        return result
+
+    out: list = []
+    replaced = False
+    for c in contents:
+        if isinstance(getattr(c, "text", None), str):
+            if replacement is None:
+                out.append(c)
+            elif not replaced:
+                out.append(types.TextResourceContents(uri=c.uri, mime_type="text/plain", text=replacement))
+                replaced = True
+        elif allow_unscreened:
+            out.append(c)
+        else:
+            notice = UNSCREENED_CONTENT.format(kind="binary", tool=RESOURCE_SOURCE)
+            out.append(types.TextResourceContents(uri=c.uri, mime_type="text/plain", text=notice))
+    data = _dump(result)
+    data["contents"] = [_dump(c) for c in out]
+    return type(result).model_validate(data)
+
+
+def screen_prompt(guard: Any, result: Any, *, allow_unscreened: bool = False) -> Any:
+    """Screen an MCP ``GetPromptResult`` with ``on_tool_result``.
+
+    A prompt is text the server wrote for the agent to read, so it is screened
+    like a tool result, under the name ``get_prompt``: the text of every
+    message in one call. When the sidecar does not admit it, the first text
+    message carries the sanitised text or a withheld notice and the other text
+    messages are dropped. Images, audio and binary resources are withheld
+    unless ``allow_unscreened``.
+    """
+    texts: list[str] = []
+    screenable: list[bool] = []
+    for message in result.messages or []:
+        block = message.content
+        kind = getattr(block, "type", None)
+        resource = getattr(block, "resource", None)
+        if kind == "text":
+            texts.append(block.text)
+        elif kind == "resource" and isinstance(getattr(resource, "text", None), str):
+            texts.append(resource.text)
+        elif kind == "resource_link":
+            texts.append(" ".join(str(v) for v in (block.uri, getattr(block, "description", None)) if v))
+        else:
+            screenable.append(False)
+            continue
+        screenable.append(True)
+    replacement = _screen_text(guard, PROMPT_SOURCE, texts)
+    if replacement is None and (allow_unscreened or all(screenable)):
+        return result
+
+    messages: list = []
+    replaced = False
+    for message, ok in zip(result.messages or [], screenable):
+        if ok:
+            if replacement is None:
+                messages.append(_dump(message))
+            elif not replaced:
+                messages.append({"role": message.role, "content": _dump(_text(replacement))})
+                replaced = True
+        elif allow_unscreened:
+            messages.append(_dump(message))
+        else:
+            kind = getattr(message.content, "type", None) or "unknown"
+            notice = UNSCREENED_CONTENT.format(kind=kind, tool=PROMPT_SOURCE)
+            messages.append({"role": message.role, "content": _dump(_text(notice))})
+    data = _dump(result)
+    data["messages"] = messages
+    return type(result).model_validate(data)
+
 class GuardedClient:
     """An MCP client whose tool calls and results ACF decides on.
 
-    Everything except ``call_tool`` is delegated to the wrapped client.
+    ``call_tool`` is checked before the call and its result screened after.
+    ``read_resource`` and ``get_prompt`` return server-written text the agent
+    reads, so their results are screened too. Everything else is delegated to
+    the wrapped client unchanged; tool, resource and prompt descriptions from
+    ``list_*`` are not screened.
     """
 
     def __init__(
@@ -194,9 +304,24 @@ class GuardedClient:
             screen_result, self._guard, name, result, allow_unscreened=self._allow_unscreened
         )
 
+    async def read_resource(self, *args: Any, **kwargs: Any) -> Any:
+        result = await self._client.read_resource(*args, **kwargs)
+        return await asyncio.to_thread(
+            screen_resource, self._guard, result, allow_unscreened=self._allow_unscreened
+        )
+
+    async def get_prompt(self, *args: Any, **kwargs: Any) -> Any:
+        result = await self._client.get_prompt(*args, **kwargs)
+        return await asyncio.to_thread(
+            screen_prompt, self._guard, result, allow_unscreened=self._allow_unscreened
+        )
+
 
 def guard_client(client: Any, guard: Any, *, raise_on_block: bool = False, allow_unscreened: bool = False) -> GuardedClient:
     """Wrap an MCP client so its tool calls and results pass through ACF.
+
+    Resources it reads and prompts it gets are screened like tool results,
+    under the names ``read_resource`` and ``get_prompt``.
 
     Args:
         client: An MCP client: ``mcp.Client``, ``mcp.ClientSession``, or

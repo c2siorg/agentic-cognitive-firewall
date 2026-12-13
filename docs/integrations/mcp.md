@@ -6,6 +6,7 @@ Many agents get their tools from MCP (Model Context Protocol) servers rather tha
 
 - **Tool calls.** The proxy receives the agent's `tools/call`, runs `on_tool_call`, and forwards the call to the server only if it is not blocked. A blocked call comes back to the agent as an MCP error result it can read and recover from.
 - **Tool results.** Before the result goes back to the agent, `on_tool_result` screens the text blocks, the text of embedded resources and the URIs of resource links, in one call. Images, audio and binary resources cannot be screened, so they are withheld unless the proxy is started with `--allow-unscreened`.
+- **Resources and prompts.** In the client wrapper, `read_resource` and `get_prompt` return text the server wrote for the agent to read, so `on_tool_result` screens it under the names `read_resource` and `get_prompt`. A blocked resource or prompt reaches the agent as a withheld notice. Tool, resource and prompt descriptions from the `list_*` calls are not screened. The proxy exposes tools only.
 - **One session for all servers.** The proxy fronts every server in a single ACF session, so an address the agent reads from the `web` server is tracked into a call on the `mail` server. The task scope comes from the proxy's config, next to the usual `mcpServers` list.
 - **The key stays out of the agent.** Only the proxy has `ACF_HMAC_KEY`, and the upstream servers do not inherit it: the MCP SDK's stdio client passes a server only a short list of safe variables plus the `env` its config names.
 
