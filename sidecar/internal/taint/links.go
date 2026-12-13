@@ -18,9 +18,10 @@ type Link struct {
 }
 
 // schemeRelRe matches a scheme-relative link, //host/path, at the start of the
-// text or after a character that can open a link in Markdown or HTML. The
-// "//" in "https://" follows a colon, so it is not matched again here.
-var schemeRelRe = regexp.MustCompile(`(?i)(?:^|[\s("'<\[=])(//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?::[0-9]+)?(?:/[^\s"'<>()\[\]{}` + "`" + `]*)?)`)
+// text or after a character that can open a link in Markdown or HTML. A
+// browser reads \\host the same way. The "//" in "https://" follows a colon,
+// so it is not matched again here.
+var schemeRelRe = regexp.MustCompile(`(?i)(?:^|[\s("'<\[=])([/\\]{2}[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?::[0-9]+)?(?:/[^\s"'<>()\[\]{}` + "`" + `]*)?)`)
 
 // Links returns the links in text, in order, with their byte spans, so a
 // caller can rewrite the exact text of each one. It finds the same links

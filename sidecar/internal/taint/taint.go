@@ -29,7 +29,9 @@ func (t Token) Key() string { return t.Kind + ":" + t.Value }
 
 var (
 	emailRe = regexp.MustCompile(`(?i)[a-z0-9._%+\-]+@[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.[a-z]{2,}`)
-	urlRe   = regexp.MustCompile(`(?i)\bhttps?://[^\s"'<>()\[\]{}` + "`" + `]+`)
+	// urlRe accepts backslashes and any number of slashes after the scheme,
+	// as browsers do: https:\\host and https:/\host both fetch host.
+	urlRe = regexp.MustCompile(`(?i)\bhttps?:[/\\]+[^\s"'<>()\[\]{}` + "`" + `]+`)
 	// wwwRe matches a link written without a scheme, such as www.example.com/a.
 	// A bare domain with neither a scheme nor "www." is not extracted: it
 	// cannot be told from a file name or an abbreviation.
@@ -97,17 +99,43 @@ func Extract(text string) []Token {
 	return out
 }
 
+// schemeSepRe matches a URL's scheme and the slashes or backslashes after it.
+var schemeSepRe = regexp.MustCompile(`(?i)^(https?):[/\\]*`)
+
+// hostDots maps the full stops a browser reads as "." in a host name.
+var hostDots = strings.NewReplacer("\u3002", ".", "\uff0e", ".", "\uff61", ".")
+
 // normaliseURL trims trailing punctuation a sentence leaves on a URL,
 // lower-cases the scheme and host, drops the fragment and a default port, and
 // returns the URL and its host without a leading "www.".
+//
+// The host is read the way a browser reads it, so a link cannot name a host
+// in a form the session did not record: backslashes count as slashes,
+// percent-encoded characters in the host are decoded, the ideographic and
+// full-width full stops count as dots, and a trailing dot is dropped.
 func normaliseURL(raw string) (string, string) {
 	raw = strings.TrimRight(raw, ".,;:!?")
+	if m := schemeSepRe.FindStringSubmatch(raw); m != nil {
+		rest := strings.ReplaceAll(raw[len(m[0]):], `\`, "/")
+		end := strings.IndexAny(rest, "/?#")
+		if end < 0 {
+			end = len(rest)
+		}
+		authority := rest[:end]
+		if decoded, err := url.PathUnescape(authority); err == nil {
+			authority = decoded
+		}
+		raw = m[1] + "://" + hostDots.Replace(authority) + rest[end:]
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return strings.ToLower(raw), ""
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" {
+		return strings.ToLower(raw), ""
+	}
 	port := u.Port()
 	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
 		port = ""
