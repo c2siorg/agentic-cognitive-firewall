@@ -12,11 +12,16 @@ import (
 func init() {
 	Register(Hook{Name: "on_prompt", Policy: "acf.policy.prompt", Provenance: "user"})
 	Register(Hook{Name: "on_context", Policy: "acf.policy.context", Provenance: "rag", Input: contextInput})
-	Register(Hook{Name: "on_tool_call", Policy: "acf.policy.tool", Provenance: "agent", Input: toolCallInput})
+	// A tool call blocked only because an argument repeats an untrusted value
+	// can be confirmed by the user mid-session (see on_confirm).
+	Register(Hook{Name: "on_tool_call", Policy: "acf.policy.tool", Provenance: "agent", Input: toolCallInput, Confirmable: true})
 	Register(Hook{Name: "on_memory", Policy: "acf.policy.memory", Provenance: "agent", Input: memoryInput})
 	// on_task declares a session's scope. It comes from the developer's code,
 	// not from content, hence its own provenance.
 	Register(Hook{Name: "on_task", Policy: "acf.policy.task", Provenance: "developer", Input: taskInput})
+	// on_confirm records values the user explicitly approved mid-session so
+	// subsequent tool calls may carry them without restarting the session.
+	Register(Hook{Name: "on_confirm", Policy: "acf.policy.confirm", Provenance: "developer", Input: confirmInput})
 	// on_tool_result screens a tool's output before the agent reads it, with
 	// the producing tool named so policy can tell sources apart.
 	Register(Hook{
@@ -55,6 +60,12 @@ func validateToolResult(payload any) error {
 func taskInput(rc *riskcontext.RiskContext, input map[string]any) {
 	if m, ok := payloadMap(rc); ok {
 		input["task"] = m
+	}
+}
+
+func confirmInput(rc *riskcontext.RiskContext, input map[string]any) {
+	if m, ok := payloadMap(rc); ok {
+		input["confirm"] = m
 	}
 }
 
