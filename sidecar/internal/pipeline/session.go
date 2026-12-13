@@ -55,6 +55,14 @@ func (s *SessionStage) Run(rc *riskcontext.RiskContext) (hardBlock bool) {
 				rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "taint:untrusted_argument"})
 			}
 		}
+		if rc.HookType == "on_outbound" {
+			if hosts, untrusted := outboundHosts(rc.Payload, sess); len(hosts) > 0 {
+				view["outbound"] = hosts
+				if untrusted {
+					rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "outbound:untrusted_link"})
+				}
+			}
+		}
 		rc.State = view
 	}
 	return false
@@ -105,6 +113,42 @@ func taintFindings(payload any, sess *state.Session) []any {
 		}
 	}
 	return findings
+}
+
+// outboundHosts describes what the session knows about each host linked in an
+// on_outbound reply: whether someone vouched for it, and where the agent read
+// it in untrusted content. A host the session knows nothing about is left
+// out, unless the session has stopped tracking new values (TaintOverflow);
+// then it is reported with an "overflow" source, so policy fails closed.
+// untrusted reports whether any host has a source.
+func outboundHosts(payload any, sess *state.Session) (hosts []any, untrusted bool) {
+	m, _ := payload.(map[string]any)
+	text, _ := m["text"].(string)
+	seen := map[string]bool{}
+	for _, l := range taint.Links(text) {
+		if seen[l.Host] {
+			continue
+		}
+		seen[l.Host] = true
+		key := taint.Token{Kind: "host", Value: l.Host}.Key()
+		trusted := sess.Trusted[key]
+		srcs, known := sess.Untrusted[key]
+		if !known && !trusted {
+			if !sess.TaintOverflow {
+				continue
+			}
+			srcs = []state.TaintSource{{Hook: "overflow"}}
+		}
+		sources := make([]any, len(srcs))
+		for i, src := range srcs {
+			sources[i] = map[string]any{"hook": src.Hook, "tool": src.Tool}
+		}
+		if len(sources) > 0 && !trusted {
+			untrusted = true
+		}
+		hosts = append(hosts, map[string]any{"host": l.Host, "trusted": trusted, "sources": sources})
+	}
+	return hosts, untrusted
 }
 
 // checkTask validates an on_task declaration before policy sees it. A scope

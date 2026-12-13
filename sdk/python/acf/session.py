@@ -108,6 +108,13 @@ class Session:
         """Evaluate a user prompt in this session. See Firewall.on_prompt."""
         return self._firewall._on_prompt(text, session_id=self.id)
 
+    def on_outbound(self, text: str) -> Decision | SanitiseResult:
+        """Evaluate the agent's reply in this session. See Firewall.on_outbound.
+
+        Links to hosts this session read in untrusted content are removed.
+        """
+        return self._firewall._on_outbound(text, session_id=self.id)
+
     def on_context(self, chunks: list[str]) -> list[ChunkResult]:
         """Evaluate retrieved chunks in this session. See Firewall.on_context."""
         return self._firewall._on_context(chunks, session_id=self.id)

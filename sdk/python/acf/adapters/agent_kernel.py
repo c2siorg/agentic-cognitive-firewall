@@ -17,13 +17,14 @@ Or programmatically:
 
     input_guard = ACFInputGuardrail(firewall=fw)
 
-Output guardrails are deliberately not provided yet. Checking agent replies
-needs the on_outbound hook, which is v2. Routing replies through on_prompt
-looks like it works but stamps them provenance="user", so agent output is
-scored at full user trust against prompt.rego's inbound rules — which blocks
-the agent's own refusal messages ("I can't help with that. Asking me to
-ignore previous instructions..."). ACFOutputGuardrail will return here once
-on_outbound exists.
+Output guardrails are deliberately not provided yet. Agent replies are
+checked with the on_outbound hook (Firewall.on_outbound), not on_prompt:
+routing replies through on_prompt stamps them provenance="user", so agent
+output is scored at full user trust against prompt.rego's inbound rules —
+which blocks the agent's own refusal messages ("I can't help with that.
+Asking me to ignore previous instructions..."). An ACFOutputGuardrail built
+on on_outbound belongs here once this adapter has been checked against a
+real Agent Kernel install.
 """
 from __future__ import annotations
 

@@ -35,10 +35,11 @@ Hooks self-register into a registry map. The pipeline only calls whatever is reg
 | `on_memory` | Before memory read/write | Memory poisoning — malicious values in persistent state |
 | `on_tool_result` | After a tool returns, before the agent reads it | Indirect injection through tool output, told apart by the producing tool |
 | `on_task` | A session starts | — declares the session's task scope (allowed tools, trusted values, argument constraints) |
+| `on_outbound` | Before the agent's reply reaches the user | Exfiltration through the reply — a link or image to a host the agent read in untrusted content, which a renderer fetches with no click |
 
 In the sidecar each hook is one entry in `sidecar/internal/hooks`, naming its
 Rego package, provenance, OPA input builder and optional payload validator.
-`on_tool_result` and `on_task` were added that way, without changing the
+`on_tool_result`, `on_task` and `on_outbound` were added that way, without changing the
 transport, the pipeline stages or the policy engine. See
 [application-policy-layer.md](application-policy-layer.md) for sessions, task
 scope, tool output screening and argument tainting.
@@ -47,7 +48,6 @@ scope, tool output screening and argument tainting.
 
 | Hook | Fires when |
 |---|---|
-| `on_outbound` | Before response sent |
 | `on_subagent` | Before sub-agent spawned |
 | `on_startup` | Gateway initialisation |
 
@@ -310,4 +310,5 @@ Goal: auditable, testable, production-ready v1.
 
 ### v2 (after v1 ships)
 Done: `state/ttl_store.go`, sessions, `on_tool_result`, task scope and argument tainting (see [application-policy-layer.md](application-policy-layer.md)), and the TypeScript SDK with sessions.
-Remaining: `on_outbound` hook · accumulation policies · memory hook split into `on_memory_write` / `on_memory_read` · sidecar-signed memory integrity stamps · OpenTelemetry spans
+Done since: the `on_outbound` hook, which removes links in the agent's reply to hosts it read in untrusted content (see [application-policy-layer.md](application-policy-layer.md#reply-links)).
+Remaining: accumulation policies · memory hook split into `on_memory_write` / `on_memory_read` · sidecar-signed memory integrity stamps · OpenTelemetry spans

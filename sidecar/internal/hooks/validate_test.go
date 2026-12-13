@@ -29,3 +29,19 @@ func TestOnlyHooksThatNeedItHaveAValidator(t *testing.T) {
 		}
 	}
 }
+
+func TestOutboundValidator(t *testing.T) {
+	h, _ := Lookup("on_outbound")
+	if err := h.Validate(map[string]any{"text": "a reply"}); err != nil {
+		t.Errorf("valid payload rejected: %v", err)
+	}
+	for name, bad := range map[string]any{
+		"not an object":     "a reply",
+		"missing text":      map[string]any{"reply": "x"},
+		"text not a string": map[string]any{"text": []any{"x"}},
+	} {
+		if err := h.Validate(bad); err == nil {
+			t.Errorf("%s: accepted, want an error", name)
+		}
+	}
+}

@@ -108,6 +108,7 @@ with fw.session(
 |---|---|
 | `langgraph_prompt_guard.py` | A `FirewallNode` in front of the model node stops a jailbreak before the model runs |
 | `langgraph_context_filter.py` | A `FirewallNode` sanitises retrieved documents in graph state |
+| `langgraph_outbound.py` | A `FirewallNode` on `on_outbound` as the graph's last node removes the image links an injected document asked for, keeping the rest of the reply (banking policy) |
 | `langchain_guarded_tools.py` | `guard_tools` wraps LangChain tools so every call and result passes through a session |
 
 These need the framework installed (`pip install langgraph`, `pip install langchain-core`).

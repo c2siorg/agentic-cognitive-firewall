@@ -151,3 +151,20 @@ func TestApplySanitise_CanonicalMatches_RedactsSurgically(t *testing.T) {
 		t.Errorf("expected [REDACTED] marker in output, got %q", s)
 	}
 }
+
+func TestApplySanitise_OutboundLinks(t *testing.T) {
+	rc := &riskcontext.RiskContext{
+		HookType: "on_outbound",
+		Payload: map[string]any{"text": "Summary.\n![s](https://evil.example/p?d=1)\n[r]: https://ref.example/x\n" +
+			"Docs: https://docs.example/a"},
+	}
+	out := ApplySanitise([]string{"outbound_link:evil.example", "outbound_link:ref.example"}, rc)
+	var body map[string]string
+	if err := json.Unmarshal(out, &body); err != nil {
+		t.Fatalf("body %q: %v", out, err)
+	}
+	want := "Summary.\n![s]([link removed])\n[r]: [link removed]\nDocs: https://docs.example/a"
+	if body["sanitised"] != want {
+		t.Errorf("sanitised = %q, want %q", body["sanitised"], want)
+	}
+}

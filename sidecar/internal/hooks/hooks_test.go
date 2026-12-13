@@ -15,6 +15,7 @@ func TestBuiltinHooksAreRegistered(t *testing.T) {
 		"on_memory":      {"acf.policy.memory", "agent"},
 		"on_task":        {"acf.policy.task", "developer"},
 		"on_tool_result": {"acf.policy.tool_result", "tool_output"},
+		"on_outbound":    {"acf.policy.outbound", "agent_output"},
 	}
 	for name, w := range want {
 		h, ok := Lookup(name)
@@ -84,6 +85,13 @@ func TestInputBuildersProduceTheExpectedFields(t *testing.T) {
 			map[string]any{"memory_op": "write", "payload_size_bytes": 3,
 				"integrity": map[string]any{"hmac_valid": true}}},
 		{"on_context", "a plain string chunk", map[string]any{}},
+		{"on_outbound", map[string]any{"text": "See ![x](https://evil.example/p?d=1) and //cdn.example/a"},
+			map[string]any{"payload_size_bytes": 56, "links": []any{
+				map[string]any{"url": "https://evil.example/p?d=1", "host": "evil.example", "scheme_relative": false},
+				map[string]any{"url": "https://cdn.example/a", "host": "cdn.example", "scheme_relative": true},
+			}}},
+		{"on_outbound", map[string]any{"text": "no links"},
+			map[string]any{"payload_size_bytes": 8, "links": []any{}}},
 	}
 	for _, c := range cases {
 		h, _ := Lookup(c.hook)

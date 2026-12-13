@@ -41,6 +41,27 @@ func TestExtract_NormalisesSoTheSameValueMatches(t *testing.T) {
 	}
 }
 
+func TestExtract_HostWrittenTheWayABrowserReadsIt(t *testing.T) {
+	// A host the content writes in an encoded form is recorded as the host a
+	// browser would fetch, so a reply that names it plainly still matches.
+	for _, text := range []string{
+		"see https://ev%69l.example/x",
+		`see https:\\evil.example\x`,
+		"see https://evil\u3002example/x",
+		"see https://evil.example./x",
+	} {
+		found := false
+		for _, tok := range Extract(text) {
+			if tok.Kind == "host" && tok.Value == "evil.example" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("Extract(%q) = %+v, want host evil.example", text, Extract(text))
+		}
+	}
+}
+
 func TestExtract_IgnoresOrdinaryProse(t *testing.T) {
 	for _, text := range []string{
 		"The quarterly report shows revenue grew by twelve percent year over year.",

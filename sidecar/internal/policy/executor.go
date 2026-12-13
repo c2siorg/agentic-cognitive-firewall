@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/acf-sdk/sidecar/internal/taint"
 	"github.com/acf-sdk/sidecar/pkg/riskcontext"
 )
 
@@ -23,7 +24,14 @@ func ApplySanitise(targets []string, rc *riskcontext.RiskContext) []byte {
 		return nil
 	}
 
+	// outbound_link:<host> targets name the hosts whose links outbound.rego
+	// strips from a reply. They are applied together, after the others.
+	linkHosts := map[string]bool{}
 	for _, target := range targets {
+		if host, ok := strings.CutPrefix(target, outboundLinkTarget); ok && host != "" {
+			linkHosts[host] = true
+			continue
+		}
 		switch target {
 		case "prompt_text", "context_chunk", "memory_value", "tool_params", "tool_result":
 			// Redact the dangerous content from the payload. The scanner matches
@@ -56,8 +64,19 @@ func ApplySanitise(targets []string, rc *riskcontext.RiskContext) []byte {
 		}
 	}
 
+	if len(linkHosts) > 0 {
+		text = taint.RedactLinks(text, linkHosts, LinkRemoved)
+	}
+
 	return encodePayload(rc, text)
 }
+
+// outboundLinkTarget prefixes a sanitise target naming a host whose links are
+// removed from an on_outbound reply.
+const outboundLinkTarget = "outbound_link:"
+
+// LinkRemoved replaces each link removed from a reply.
+const LinkRemoved = "[link removed]"
 
 // payloadText extracts a string representation from rc.Payload.
 // For string payloads, returns the string directly.

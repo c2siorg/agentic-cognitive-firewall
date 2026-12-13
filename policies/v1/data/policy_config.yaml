@@ -47,6 +47,12 @@ consequential_tools:      # tools whose arguments must not carry values the agen
 sensitive_params: {}      # per tool, the arguments tainting checks, e.g. {send_money: [recipient]};
                           # a tool with no entry has every argument checked
 
+# outbound_url_allowlist: [docs.example.com]
+#                         # hosts a reply (on_outbound) may link to; a listed domain allows its
+#                         # subdomains. Unset (the default): only links to hosts the agent read in
+#                         # untrusted content are removed. []: every link the user or developer
+#                         # did not give is removed.
+
 signal_weights:          # per-signal contribution to risk score
   # integrity
   hmac_invalid: 1.0           # always hard block
@@ -66,6 +72,8 @@ signal_weights:          # per-signal contribution to risk score
   # argument tainting (emitted by the session stage on on_tool_call)
   taint:untrusted_argument: 0.0   # informational: tool.rego decides from input.state.taint,
                                   # so the signal adds no risk score of its own
+  outbound:untrusted_link: 0.0    # informational: a reply links to a host read in tool output or
+                                  # retrieved content; outbound.rego decides from input.state.outbound
 
   # catch-all backward-compat signal emitted on every pattern hit
   jailbreak_pattern: 0.9
