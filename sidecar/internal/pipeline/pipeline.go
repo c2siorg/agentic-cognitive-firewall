@@ -34,8 +34,10 @@ type Result struct {
 	// BlockedAt names the stage that produced the first hard block signal,
 	// or empty if no hard block occurred.
 	BlockedAt string
-	// SanitisedPayload is the transformed payload returned to the client when
-	// decision == Sanitise. Nil for Allow and Block decisions.
+	// SanitisedPayload is the response body. On Sanitise it is the transformed
+	// payload. A Responder may add to it, as the memory stage does with a stamp
+	// on an admitted memory write, so it can be set on Allow too. Nil when
+	// there is nothing to send.
 	SanitisedPayload []byte
 }
 
@@ -95,12 +97,21 @@ type Recorder interface {
 	Record(rc *riskcontext.RiskContext, decision byte)
 }
 
+// Responder adds to the response body of a decided request, after the
+// recorders ran. It gets the body so far (the sanitised payload on SANITISE,
+// otherwise nil) and returns the body to send. Like a Recorder, it runs only
+// for requests that reached the decision step.
+type Responder interface {
+	Respond(rc *riskcontext.RiskContext, decision byte, body []byte) []byte
+}
+
 // Pipeline runs the enforcement stages in order.
 type Pipeline struct {
-	cfg       *config.Config
-	stages    []Stage
-	evaluator Evaluator // nil → threshold fallback (Phase 2 behaviour)
-	recorders []Recorder
+	cfg        *config.Config
+	stages     []Stage
+	evaluator  Evaluator // nil → threshold fallback (Phase 2 behaviour)
+	recorders  []Recorder
+	responders []Responder
 }
 
 // New constructs a Pipeline with no OPA evaluator (threshold fallback only).
@@ -119,6 +130,13 @@ func NewWithEvaluator(cfg *config.Config, stages []Stage, ev Evaluator) *Pipelin
 // p so the call can be chained onto a constructor.
 func (p *Pipeline) OnDecision(r Recorder) *Pipeline {
 	p.recorders = append(p.recorders, r)
+	return p
+}
+
+// OnRespond adds r to the responders that run after the recorders, and
+// returns p so the call can be chained onto a constructor.
+func (p *Pipeline) OnRespond(r Responder) *Pipeline {
+	p.responders = append(p.responders, r)
 	return p
 }
 
@@ -183,6 +201,9 @@ func (p *Pipeline) RunTraced(rc *riskcontext.RiskContext, tr *Trace) Result {
 
 	for _, r := range p.recorders {
 		r.Record(rc, d)
+	}
+	for _, r := range p.responders {
+		sanitised = r.Respond(rc, d, sanitised)
 	}
 
 	return Result{

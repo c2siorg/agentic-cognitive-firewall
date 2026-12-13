@@ -134,8 +134,10 @@ The full results are in [evaluation.md](evaluation.md).
   is planned.
 - **It tracks certain kinds of value**: email addresses, links, account numbers
   and long numbers. A name or a paraphrased instruction is not tracked.
-- **Memory across sessions** does not yet carry where a value originally came
-  from.
+- **Memory carries where a value came from only if the value is stamped.** A
+  value the agent writes through ACF comes back with a stamp that records which
+  values in it came from untrusted content, so they stay untrusted in a later
+  session. Memory written around ACF, or outside a session, carries nothing.
 
 ## Where to go next
 

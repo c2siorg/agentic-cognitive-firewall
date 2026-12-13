@@ -59,6 +59,45 @@ test_read_null_hmac_block if {
 }
 
 # =====================================================================
+# Integrity — reads without a verified stamp (memory_unstamped)
+# =====================================================================
+
+_unstamped_read(session_id, status) := {
+    "memory_op": "read",
+    "score": 0.0,
+    "signals": [],
+    "provenance": "agent", "session_id": session_id, "hook_type": "on_memory",
+    "integrity": {"hmac_valid": false, "status": status},
+    "payload_size_bytes": 100,
+}
+
+test_unstamped_read_blocked_by_default if {
+    memory.decision == "BLOCK" with input as _unstamped_read("s1", "unstamped")
+}
+
+test_unstamped_read_blocked_when_mode_is_block if {
+    memory.decision == "BLOCK" with input as _unstamped_read("s1", "unstamped")
+        with data.config.memory_unstamped as "block"
+}
+
+test_unstamped_read_in_session_allowed_when_mode_is_untrusted if {
+    memory.decision == "ALLOW" with input as _unstamped_read("s1", "unstamped")
+        with data.config.memory_unstamped as "untrusted"
+}
+
+# Outside a session there is nowhere to record the taint, so the read stays blocked.
+test_unstamped_read_without_session_blocked_when_mode_is_untrusted if {
+    memory.decision == "BLOCK" with input as _unstamped_read("", "unstamped")
+        with data.config.memory_unstamped as "untrusted"
+}
+
+# A stamp that does not verify is evidence of tampering, whatever the mode.
+test_invalid_stamp_blocked_when_mode_is_untrusted if {
+    memory.decision == "BLOCK" with input as _unstamped_read("s1", "invalid")
+        with data.config.memory_unstamped as "untrusted"
+}
+
+# =====================================================================
 # Integrity — write-time HMAC stamp
 # =====================================================================
 

@@ -62,4 +62,11 @@ type RiskContext struct {
 	// stage merges back only categories with a configured weight, scored by
 	// that weight. Internal; not serialised.
 	ClientSignals []Signal `json:"-"`
+
+	// Integrity holds what the sidecar verified about a memory read: whether
+	// the stamp the client sent back matches the value and key ("hmac_valid",
+	// "status"). The memory stage sets it; a client cannot, since it is not
+	// read from the wire. Policies see it as input.integrity. Internal; not
+	// serialised.
+	Integrity map[string]any `json:"-"`
 }

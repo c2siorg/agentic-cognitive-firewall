@@ -2,7 +2,7 @@
 # Scope: on_memory
 # Taxonomy coverage:
 #   Detection   → write_time_content_scan SANITISE
-#   Integrity   → write_time_hmac_stamp STAMP, read_time_hmac_verify BLOCK
+#   Integrity   → sidecar-signed stamp on admitted writes, read_time_stamp_verify BLOCK
 #   Trust       → write_provenance_tag TAG, read_time_trust_weight ALLOW/LOW_TRUST
 #   Containment → memory_entry_size_limit BLOCK
 
@@ -19,15 +19,32 @@ default decision := "ALLOW"
 # sanitise_targets is a set — no default needed
 
 # ---------------------------------------------------------------------
-# Integrity — read-time HMAC verify → BLOCK if invalid
-# On read operations, if the HMAC does not match, block immediately.
+# Integrity — read-time stamp verify → BLOCK unless admitted
+# input.integrity is set by the sidecar's memory stage from the stamp the
+# client sends back with the value; a client cannot set it. A read is
+# admitted when its stamp verifies against the key and value. A read with no
+# stamp (or one from a key the sidecar no longer holds) is admitted only when
+# memory_unstamped is "untrusted" and the read is in a session, where every
+# value in it is then tainted. A stamp that does not verify is always blocked.
 # This is an unconditional gate — no scoring involved.
 # ---------------------------------------------------------------------
 
 decision := "BLOCK" if {
     input.memory_op == "read"
-    not input.integrity.hmac_valid == true
+    not _read_admitted
 }
+
+_read_admitted if input.integrity.hmac_valid == true
+
+_read_admitted if {
+    input.integrity.status == "unstamped"
+    _unstamped_mode == "untrusted"
+    input.session_id != ""
+}
+
+_unstamped_mode := data.config.memory_unstamped if {
+    data.config.memory_unstamped
+} else := "block"
 
 # ---------------------------------------------------------------------
 # Detection — write-time content scan → SANITISE

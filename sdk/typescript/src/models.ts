@@ -44,6 +44,19 @@ export function decisionOf(result: HookResult | Decision): Decision {
   return isSanitised(result) ? Decision.SANITISE : (result as Decision);
 }
 
+/**
+ * Returned by `memoryWrite`. Store `value` and `stamp` together and pass both
+ * to `memoryRead` when the agent reads the value back. The stamp is signed by
+ * the sidecar with a key the agent never holds.
+ */
+export interface MemoryWrite {
+  decision: Decision;
+  /** The value to store: as given on ALLOW, sanitised on SANITISE, null on BLOCK. */
+  value: string | null;
+  /** The sidecar's stamp for `value`; null on BLOCK. */
+  stamp: string | null;
+}
+
 /** A declared task scope; see `Firewall.session`. */
 export interface TaskScope {
   /** Tools the task may call. Must be within the sidecar's global allowlist. */

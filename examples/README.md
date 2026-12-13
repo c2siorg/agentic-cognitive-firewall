@@ -59,7 +59,7 @@ Sessionless calls against the shipped policy.
 | `01_prompt.py` | `on_prompt` | A known jailbreak phrase is blocked, also in Base64, with zero-width characters, or in leetspeak; a paraphrase is not detected |
 | `02_context.py` | `on_context` | A retrieved chunk carrying an instruction is sanitised; a clean one passes |
 | `03_tool_call.py` | `on_tool_call` | The fail-closed tool policy: allowlist, shell commands, path traversal |
-| `04_memory.py` | `on_memory` | Writes are scanned; reads without an integrity proof are blocked |
+| `04_memory.py` | `on_memory` | Writes are scanned and stamped; a read is admitted only with the stamp for that key and value |
 | `05_validate.py` | — | Malformed requests are blocked before any policy runs |
 
 ## banking/
@@ -109,6 +109,7 @@ with fw.session(
 | `langgraph_prompt_guard.py` | A `FirewallNode` in front of the model node stops a jailbreak before the model runs |
 | `langgraph_context_filter.py` | A `FirewallNode` sanitises retrieved documents in graph state |
 | `langchain_guarded_tools.py` | `guard_tools` wraps LangChain tools so every call and result passes through a session |
+| `langgraph_memory.py` | `GuardedStore` wraps a LangGraph store: a payee the agent saved from a bill in one conversation is still untrusted when a later conversation pays it, and a payee written around the guard is not read (banking policy) |
 
 These need the framework installed (`pip install langgraph`, `pip install langchain-core`).
 

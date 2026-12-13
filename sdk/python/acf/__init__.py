@@ -7,6 +7,7 @@ Public API:
     Decision       — ALLOW | SANITISE | BLOCK
     SanitiseResult — returned on SANITISE, contains the scrubbed payload
     ChunkResult    — per-chunk result from on_context
+    MemoryWrite    — result of memory_write: the value to store and its stamp
     FirewallError  — base exception
     FirewallConnectionError — raised when the sidecar is unreachable
     FirewallBlocked — raised by adapters on BLOCK decisions
@@ -18,6 +19,7 @@ from .models import (
     FirewallBlocked,
     FirewallConnectionError,
     FirewallError,
+    MemoryWrite,
     SanitiseResult,
 )
 from .session import Session
@@ -28,6 +30,7 @@ __all__ = [
     "Decision",
     "SanitiseResult",
     "ChunkResult",
+    "MemoryWrite",
     "FirewallBlocked",
     "FirewallError",
     "FirewallConnectionError",

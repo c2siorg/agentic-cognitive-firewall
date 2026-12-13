@@ -7,6 +7,10 @@ Provides the four v1 hook call sites:
   on_tool_call(name, params)  -> Decision
   on_memory(key, value, op)   -> Decision
 
+and the stamped memory calls, which an agent's memory store uses:
+  memory_write(key, value)          -> MemoryWrite (value to store + stamp)
+  memory_read(key, value, stamp)    -> Decision
+
 Each method builds a RiskContext JSON payload, delegates to Transport,
 and returns the decoded Decision (or raises FirewallError on failure).
 
@@ -28,6 +32,7 @@ from .models import (
     ChunkResult,
     Decision,
     FirewallError,
+    MemoryWrite,
     SanitiseResult,
 )
 from .transport import Transport, DEFAULT_SOCKET_PATH
@@ -243,8 +248,39 @@ class Firewall:
 
         op: "write" (default) or "read".
         Returns Decision.ALLOW, Decision.BLOCK, or a SanitiseResult.
+
+        A read through this method carries no stamp, so the sidecar blocks it
+        unless its memory_unstamped policy admits unstamped reads. Use
+        memory_write and memory_read to store values with the sidecar's stamp.
         """
         return self._on_memory(key, value, op, session_id="")
+
+    def memory_write(self, key: str, value: str) -> MemoryWrite:
+        """Check a value before it is written to memory, and get its stamp.
+
+        Store the returned ``value`` (the sanitised value on SANITISE) with
+        the returned ``stamp``, and pass both to memory_read when the agent
+        reads it back. Store nothing when ``stored`` is False (BLOCK).
+
+        Raises:
+            FirewallError: If the sidecar admitted the write but returned no
+                           stamp, which means it predates signed memory.
+        """
+        return self._memory_write(key, value, session_id="")
+
+    def memory_read(self, key: str, value: str, stamp: str | None) -> Decision | SanitiseResult:
+        """Check a value read from memory before the agent sees it.
+
+        Pass the stamp memory_write returned for this key and value. The
+        sidecar admits the read only if the stamp verifies against both; in a
+        session, the values the stamp lists as untrusted become untrusted in
+        this session, wherever they were first read. A missing stamp (None)
+        is blocked unless the sidecar's memory_unstamped policy is
+        "untrusted" and the read is in a session.
+
+        Returns Decision.ALLOW or Decision.BLOCK.
+        """
+        return self._memory_read(key, value, stamp, session_id="")
 
     def on_tool_result(self, tool: str, result: Any) -> Decision | SanitiseResult:
         """Evaluate a tool's output before the agent reads it.
@@ -325,6 +361,43 @@ class Firewall:
             {"key": key, "value": value, "op": op},
             provenance="agent",
             session_id=session_id,
+        )
+        return self._send(payload)
+
+    def _memory_write(self, key: str, value: str, *, session_id: str) -> MemoryWrite:
+        payload = self._build_payload(
+            "on_memory",
+            {"key": key, "value": value, "op": "write"},
+            provenance="agent",
+            session_id=session_id,
+        )
+        resp = self._transport.send(payload)
+        decision = Decision.from_byte(resp["decision"])
+        if decision is Decision.BLOCK:
+            return MemoryWrite(decision=decision, value=None, stamp=None)
+        body = _json_object(resp["sanitised_payload"])
+        stamp = body.get("memory_stamp")
+        if not isinstance(stamp, str) or not stamp:
+            raise FirewallError(
+                "the sidecar admitted the memory write but returned no stamp; "
+                "it needs signed memory support"
+            )
+        stored = value
+        if decision is Decision.SANITISE:
+            sanitised = body.get("sanitised")
+            if not isinstance(sanitised, str):
+                raise FirewallError("the sidecar sanitised the memory write but returned no value")
+            stored = sanitised
+        return MemoryWrite(decision=decision, value=stored, stamp=stamp)
+
+    def _memory_read(
+        self, key: str, value: str, stamp: str | None, *, session_id: str
+    ) -> Decision | SanitiseResult:
+        content: dict[str, Any] = {"key": key, "value": value, "op": "read"}
+        if stamp:
+            content["stamp"] = stamp
+        payload = self._build_payload(
+            "on_memory", content, provenance="agent", session_id=session_id,
         )
         return self._send(payload)
 
@@ -449,3 +522,14 @@ class Firewall:
                 sanitised_text=text,
             )
         return decision
+
+
+def _json_object(raw: bytes) -> dict:
+    """Decode a response body that should be a JSON object; {} otherwise."""
+    if not raw:
+        return {}
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return body if isinstance(body, dict) else {}

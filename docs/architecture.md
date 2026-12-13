@@ -66,7 +66,8 @@ scope, tool output screening and argument tainting.
 safe   = firewall.on_prompt(user_msg)        # at message ingress
 result = firewall.on_context(docs)           # before RAG injection
 ok     = firewall.on_tool_call(name, params) # before tool execution
-safe   = firewall.on_memory(key, value)      # before memory write
+w      = firewall.memory_write(key, value)   # before memory write; store w.value with w.stamp
+safe   = firewall.memory_read(key, value, stamp)  # before the agent reads memory
 seen   = firewall.on_tool_result(tool, out)  # before the agent reads tool output
 
 # sessions: the same hooks, evaluated as one agent run with a task scope
@@ -182,6 +183,7 @@ ends evaluation with BLOCK.
 | Verify (transport) | HMAC verification in constant time and the nonce replay check, before the payload is parsed |
 | 1. Validate | Looks the hook up in the registry, checks required fields and the hook's payload shape, assigns provenance from the hook, and sets the client's trust-relevant fields aside (its claimed provenance, score and state are not trusted; its signals count only for weighted categories, and only to add risk) |
 | 2. Session | Loads the session's state σ: the declared task scope, the values read from untrusted content, and the values a principal vouched for. For a tool call, finds argument values that are untrusted |
+| 2a. Memory | On a memory read, verifies the stamp the client sent back against the key and value and sets the integrity result policy sees. After the decision, carries the stamp's untrusted values into the reading session, and stamps an admitted write |
 | 3. Normalise | Recursive URL and Base64 decoding, Unicode NFKC normalisation, zero-width character removal, whitespace collapsing, leetspeak substitution |
 | 4. Scan | Aho-Corasick lexical scan against the pattern library, plus hook-specific checks: tool allowlist, memory keys, shell metacharacters, path traversal |
 | 5. Aggregate | Weights each signal by its category, takes the maximum, and multiplies by the provenance trust weight, giving a score from 0 to 1 |
@@ -310,4 +312,5 @@ Goal: auditable, testable, production-ready v1.
 
 ### v2 (after v1 ships)
 Done: `state/ttl_store.go`, sessions, `on_tool_result`, task scope and argument tainting (see [application-policy-layer.md](application-policy-layer.md)), and the TypeScript SDK with sessions.
-Remaining: `on_outbound` hook · accumulation policies · memory hook split into `on_memory_write` / `on_memory_read` · sidecar-signed memory integrity stamps · OpenTelemetry spans
+Done since: sidecar-signed memory integrity stamps, which carry taint across sessions (see [application-policy-layer.md](application-policy-layer.md#memory)).
+Remaining: `on_outbound` hook · accumulation policies · memory hook split into `on_memory_write` / `on_memory_read` on the wire · OpenTelemetry spans

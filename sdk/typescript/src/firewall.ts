@@ -9,6 +9,8 @@
  *   onToolCall(name, params)     before a tool runs
  *   onToolResult(tool, result)   before the model reads a tool's output
  *   onMemory(key, value, op)     memory reads and writes
+ *   memoryWrite(key, value)      a memory write, with the sidecar's stamp for the stored value
+ *   memoryRead(key, value, stamp) a memory read, admitted only with the value's stamp
  *   session(scope?)              a sequence of calls the sidecar treats as one run
  */
 import { Session } from "./session";
@@ -20,6 +22,7 @@ import {
   FirewallError,
   HookResult,
   isSanitised,
+  MemoryWrite,
   SanitiseResult,
   TaskScope,
 } from "./models";
@@ -73,6 +76,24 @@ export class Firewall {
     return this.call("on_memory", { key, value, op }, "agent", "");
   }
 
+  /**
+   * Check a value before it is written to memory, and get its stamp. Store the
+   * returned value (sanitised on SANITISE) with the stamp; store nothing on BLOCK.
+   * Throws FirewallError if the sidecar admits the write without a stamp.
+   */
+  memoryWrite(key: string, value: string): Promise<MemoryWrite> {
+    return this.memoryWriteIn(key, value, "");
+  }
+
+  /**
+   * Check a value read from memory, with the stamp memoryWrite returned for it.
+   * Admitted only if the stamp matches the key and value; in a session, the
+   * values the stamp lists as untrusted become untrusted in the session.
+   */
+  memoryRead(key: string, value: string, stamp: string | null): Promise<HookResult> {
+    return this.memoryReadIn(key, value, stamp, "");
+  }
+
   // ── shared with Session ─────────────────────────────────────────────────
 
   /** @internal */
@@ -105,8 +126,43 @@ export class Firewall {
     return decision;
   }
 
-  /** @internal Send one hook request and decode the decision. */
-  async call(hookType: string, payload: unknown, provenance: string, sessionId: string): Promise<HookResult> {
+  /** @internal */
+  async memoryWriteIn(key: string, value: string, sessionId: string): Promise<MemoryWrite> {
+    const response = await this.exchange("on_memory", { key, value, op: "write" }, "agent", sessionId);
+    const decision = decisionFromByte(response.decision);
+    if (decision === Decision.BLOCK) return { decision, value: null, stamp: null };
+    let body: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(response.sanitisedPayload.toString("utf8"));
+      if (parsed && typeof parsed === "object") body = parsed;
+    } catch {
+      // No body: handled below.
+    }
+    const stamp = body.memory_stamp;
+    if (typeof stamp !== "string" || !stamp) {
+      throw new FirewallError(
+        "the sidecar admitted the memory write but returned no stamp; it needs signed memory support",
+      );
+    }
+    let stored = value;
+    if (decision === Decision.SANITISE) {
+      if (typeof body.sanitised !== "string") {
+        throw new FirewallError("the sidecar sanitised the memory write but returned no value");
+      }
+      stored = body.sanitised;
+    }
+    return { decision, value: stored, stamp };
+  }
+
+  /** @internal */
+  memoryReadIn(key: string, value: string, stamp: string | null, sessionId: string): Promise<HookResult> {
+    const payload: Record<string, unknown> = { key, value, op: "read" };
+    if (stamp) payload.stamp = stamp;
+    return this.call("on_memory", payload, "agent", sessionId);
+  }
+
+  /** @internal Send one hook request and return the raw response. */
+  private exchange(hookType: string, payload: unknown, provenance: string, sessionId: string) {
     const context = {
       score: 0.0,
       signals: [],
@@ -116,7 +172,12 @@ export class Firewall {
       payload,
       state: null,
     };
-    const response = await this.transport.send(Buffer.from(JSON.stringify(context), "utf8"));
+    return this.transport.send(Buffer.from(JSON.stringify(context), "utf8"));
+  }
+
+  /** @internal Send one hook request and decode the decision. */
+  async call(hookType: string, payload: unknown, provenance: string, sessionId: string): Promise<HookResult> {
+    const response = await this.exchange(hookType, payload, provenance, sessionId);
     const decision = decisionFromByte(response.decision);
     if (decision !== Decision.SANITISE) return decision;
     const result: SanitiseResult = {

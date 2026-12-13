@@ -14,7 +14,7 @@
 import { randomBytes } from "node:crypto";
 
 import type { Firewall } from "./firewall";
-import { ChunkResult, Decision, decisionOf, FirewallError, HookResult, TaskScope } from "./models";
+import { ChunkResult, Decision, decisionOf, FirewallError, HookResult, MemoryWrite, TaskScope } from "./models";
 
 const SESSION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
@@ -67,5 +67,15 @@ export class Session {
 
   onMemory(key: string, value: string, op: "read" | "write" = "write"): Promise<HookResult> {
     return this.firewall.call("on_memory", { key, value, op }, "agent", this.id);
+  }
+
+  /** A memory write in this session; its stamp lists the values this session read in untrusted content. */
+  memoryWrite(key: string, value: string): Promise<MemoryWrite> {
+    return this.firewall.memoryWriteIn(key, value, this.id);
+  }
+
+  /** A memory read in this session, with the value's stamp. */
+  memoryRead(key: string, value: string, stamp: string | null): Promise<HookResult> {
+    return this.firewall.memoryReadIn(key, value, stamp, this.id);
   }
 }

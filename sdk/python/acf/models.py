@@ -4,6 +4,7 @@ Data models for the ACF SDK.
 Decision       — ALLOW | SANITISE | BLOCK enum returned by all hook calls.
 SanitiseResult — returned on SANITISE decisions; contains the scrubbed payload.
 ChunkResult    — returned by on_context; per-chunk decision and sanitised text.
+MemoryWrite    — returned by memory_write; the value to store and its stamp.
 FirewallError  — base exception for all ACF SDK errors.
 """
 from __future__ import annotations
@@ -48,6 +49,29 @@ class ChunkResult:
     original: str
     decision: Decision
     sanitised_text: Optional[str] = None
+
+
+@dataclass
+class MemoryWrite:
+    """Returned by ``Firewall.memory_write``.
+
+    Store ``value`` and ``stamp`` together, and pass both back to
+    ``memory_read`` when the agent reads the value. The stamp is signed by the
+    sidecar with a key the agent never holds: it vouches that the value is the
+    one the sidecar admitted under this key, and carries which values in it
+    came from untrusted content.
+    """
+    decision: Decision
+    # The value to store: as given on ALLOW, the sanitised value on SANITISE,
+    # None on BLOCK (store nothing).
+    value: Optional[str]
+    # The sidecar's stamp for value; None on BLOCK.
+    stamp: Optional[str]
+
+    @property
+    def stored(self) -> bool:
+        """True when the write was admitted and the value should be stored."""
+        return self.decision is not Decision.BLOCK
 
 
 class FirewallError(Exception):

@@ -21,6 +21,8 @@ scanners = [
 # Agent Kernel install yet, so no compatible range has been confirmed. Add a
 # lower bound once acf.adapters.agent_kernel is smoke-tested against one.
 agentkernel = ["agentkernel"]
+# GuardedStore (acf.adapters.langgraph) wraps a LangGraph store.
+langgraph = ["langgraph>=1.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
