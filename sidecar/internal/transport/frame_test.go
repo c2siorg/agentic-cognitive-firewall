@@ -102,6 +102,42 @@ func TestDecodeRequest_Truncated(t *testing.T) {
 	}
 }
 
+func TestDecodeRequest_TruncatedPayload(t *testing.T) {
+	s := testSigner(t)
+	frame, _ := EncodeRequest([]byte(`{"hook_type":"on_prompt"}`), s)
+
+	// Header is intact and claims the full payload length, but only part of
+	// the payload arrives.
+	if _, err := DecodeRequest(bytes.NewReader(frame[:HeaderSize+3])); err == nil {
+		t.Error("expected error for truncated payload, got nil")
+	}
+}
+
+// TestDecodeRequest_LengthMismatch shows that the length field, not the number
+// of bytes available, decides how much payload is read: a frame whose length
+// claims more than was signed cannot be decoded.
+func TestDecodeRequest_LengthMismatch(t *testing.T) {
+	s := testSigner(t)
+	frame, _ := EncodeRequest([]byte("0123456789"), s)
+
+	binary.BigEndian.PutUint32(frame[2:6], 11) // claim one byte more than is present
+
+	if _, err := DecodeRequest(bytes.NewReader(frame)); err == nil {
+		t.Error("expected error when length exceeds the available payload, got nil")
+	}
+}
+
+func TestDecodeResponse_TruncatedSanitised(t *testing.T) {
+	buf := EncodeResponse(&ResponseFrame{
+		Decision:         DecisionSanitise,
+		SanitisedPayload: []byte(`{"safe":"content"}`),
+	})
+
+	if _, err := DecodeResponse(bytes.NewReader(buf[:7])); err == nil {
+		t.Error("expected error for truncated sanitised payload, got nil")
+	}
+}
+
 func TestEncodeResponse_Allow(t *testing.T) {
 	resp := &ResponseFrame{Decision: DecisionAllow}
 	buf := EncodeResponse(resp)
