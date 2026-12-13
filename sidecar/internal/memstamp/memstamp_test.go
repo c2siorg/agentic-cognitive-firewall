@@ -136,6 +136,13 @@ func TestFromEnv(t *testing.T) {
 			t.Fatal("FromEnv accepted ACF_HMAC_KEY as the memory key")
 		}
 	})
+	t.Run("the IPC key is refused as a previous key", func(t *testing.T) {
+		t.Setenv("ACF_MEMORY_KEY", hex.EncodeToString(key(4)))
+		t.Setenv("ACF_MEMORY_PREVIOUS_KEYS", "k1:"+hex.EncodeToString(key(1))+",old:"+ipc)
+		if _, _, err := FromEnv(); err == nil {
+			t.Fatal("FromEnv accepted ACF_HMAC_KEY as a previous memory key")
+		}
+	})
 	t.Run("key, id and previous keys", func(t *testing.T) {
 		t.Setenv("ACF_MEMORY_KEY", hex.EncodeToString(key(4)))
 		t.Setenv("ACF_MEMORY_KEY_ID", "2026a")

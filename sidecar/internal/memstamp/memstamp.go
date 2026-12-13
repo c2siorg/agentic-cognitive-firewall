@@ -219,7 +219,9 @@ func FromEnv() (s *Stamper, ephemeral bool, err error) {
 	if err != nil {
 		return nil, false, errors.New("memstamp: ACF_MEMORY_KEY is not valid hex: " + err.Error())
 	}
-	if ipc, err := hex.DecodeString(os.Getenv("ACF_HMAC_KEY")); err == nil && hmac.Equal(ipc, key) {
+	ipc, ipcErr := hex.DecodeString(os.Getenv("ACF_HMAC_KEY"))
+	isIPCKey := func(k []byte) bool { return ipcErr == nil && len(ipc) > 0 && hmac.Equal(ipc, k) }
+	if isIPCKey(key) {
 		return nil, false, errors.New("memstamp: ACF_MEMORY_KEY must differ from ACF_HMAC_KEY; " +
 			"the agent process holds the IPC key and could sign its own stamps")
 	}
@@ -237,6 +239,11 @@ func FromEnv() (s *Stamper, ephemeral bool, err error) {
 			pkey, err := hex.DecodeString(phex)
 			if err != nil {
 				return nil, false, fmt.Errorf("memstamp: previous key %q is not valid hex", pid)
+			}
+			if isIPCKey(pkey) {
+				// A stamp under a previous key still verifies, so the same
+				// rule holds for every key the sidecar accepts.
+				return nil, false, fmt.Errorf("memstamp: previous key %q must differ from ACF_HMAC_KEY", pid)
 			}
 			previous[pid] = pkey
 		}
