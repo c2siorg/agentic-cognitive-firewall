@@ -6,7 +6,8 @@
 #
 # The basics run against the shipped policy; the banking examples, the LangChain
 # example (if langchain-core is installed) and the TypeScript example (if the
-# TypeScript SDK is built) run against the banking application policy.
+# TypeScript SDK is built) run against the banking application policy; the MCP
+# example (if mcp>=2 is installed) runs against its own.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -78,6 +79,15 @@ else
     echo "── skipping the TypeScript example: node or sdk/typescript/dist is missing"
 fi
 stop_sidecar
+
+if "$PYTHON" -c "import mcp.server.mcpserver" 2>/dev/null; then
+    "$PYTHON" "$ROOT/examples/mcp/run_sidecar.py" --build-only >/dev/null
+    start_sidecar "$ROOT/examples/mcp/.policy/sidecar.yaml"
+    run "$PYTHON" "$ROOT/examples/mcp/proxy_agent.py"
+    stop_sidecar
+else
+    echo "── skipping the MCP example: mcp>=2 is not installed"
+fi
 
 if [ "${#FAILED[@]}" -gt 0 ]; then
     echo "FAILED: ${FAILED[*]}"

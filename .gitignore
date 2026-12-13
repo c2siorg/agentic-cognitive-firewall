@@ -223,3 +223,4 @@ sdk/typescript/node_modules/
 # Examples: locally built sidecar and generated banking policy
 examples/.bin/
 examples/banking/.policy/
+examples/mcp/.policy/
