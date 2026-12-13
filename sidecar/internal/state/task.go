@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -146,7 +147,7 @@ func parseRule(raw any) (ParamRule, error) {
 			}
 			r.Pattern = s
 		case "max":
-			f, ok := v.(float64)
+			f, ok := number(v)
 			if !ok {
 				return r, errors.New("max must be a number")
 			}
@@ -221,4 +222,17 @@ func toAny(ss []string) []any {
 		out[i] = s
 	}
 	return out
+}
+
+// number reads a JSON number decoded either as float64 or, by the transport,
+// as json.Number.
+func number(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	}
+	return 0, false
 }

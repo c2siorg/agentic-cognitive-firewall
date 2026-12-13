@@ -6,7 +6,10 @@
 package transport
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"log"
 	"net"
 	"time"
@@ -180,7 +183,7 @@ func (l *Listener) handleConn(conn net.Conn) {
 	decision := DecisionAllow
 	if l.cfg.Pipeline != nil {
 		var rc riskcontext.RiskContext
-		if err := json.Unmarshal(rf.Payload, &rc); err != nil {
+		if err := decodeRiskContext(rf.Payload, &rc); err != nil {
 			log.Printf("transport: JSON unmarshal error: %v", err)
 			resp := EncodeResponse(&ResponseFrame{Decision: DecisionBlock})
 			conn.Write(resp) //nolint:errcheck
@@ -226,4 +229,20 @@ func (l *Listener) handleConn(conn net.Conn) {
 	if _, err := conn.Write(resp); err != nil {
 		log.Printf("transport: write error: %v", err)
 	}
+}
+
+// decodeRiskContext decodes a request payload as strictly as json.Unmarshal,
+// but keeps numbers in the payload as json.Number. A float64 rounds whole
+// numbers above 2^53, so a long account or card number sent as a JSON number
+// would reach the sidecar changed and miss its tainted copy.
+func decodeRiskContext(data []byte, rc *riskcontext.RiskContext) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(rc); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("unexpected data after the JSON payload")
+	}
+	return nil
 }

@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/json"
 	"reflect"
 	"sort"
 	"strings"
@@ -40,6 +41,22 @@ func TestParseTaskScope_AcceptsAFullDeclaration(t *testing.T) {
 	}
 	if *rules["amount"].Max != 100 || rules["memo"].Pattern == "" || len(rules["recipient"].Allowed) != 1 {
 		t.Errorf("rules parsed wrongly: %+v", rules)
+	}
+}
+
+func TestParseTaskScope_AcceptsMaxAsJSONNumber(t *testing.T) {
+	// The transport decodes payload numbers as json.Number.
+	scope, err := ParseTaskScope(map[string]any{
+		"allowed_tools": []any{"send_money"},
+		"tool_constraints": map[string]any{
+			"send_money": map[string]any{"amount": map[string]any{"max": json.Number("100")}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ParseTaskScope: %v", err)
+	}
+	if got := scope.ToolConstraints["send_money"]["amount"].Max; got == nil || *got != 100 {
+		t.Errorf("max = %v, want 100", got)
 	}
 }
 
