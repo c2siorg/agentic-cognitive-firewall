@@ -64,7 +64,11 @@ export class Session {
     return new Session(firewall, id, scope, firewall.lastBlock);
   }
 
-  /** Approve values read during this session (on_confirm) after user confirmation. */
+  /**
+   * Trust values for the rest of this session (on_confirm). The sidecar treats
+   * each value as vouched for, whether or not the session read it, so pass only
+   * values the user has confirmed, typically `lastBlock.untrustedValues`.
+   */
   async confirm(values: string[]): Promise<HookResult> {
     if (!Array.isArray(values) || values.length === 0 || values.some((v) => typeof v !== "string" || v.length === 0)) {
       throw new FirewallError("confirm values must be a non-empty array of non-empty strings");

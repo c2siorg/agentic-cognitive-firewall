@@ -116,11 +116,14 @@ class Session:
         return f"Session(id={self.id!r})"
 
     def confirm(self, values: Iterable[str]) -> Decision | SanitiseResult:
-        """Approve specific values read during this session (on_confirm).
+        """Trust specific values for the rest of this session (on_confirm).
 
-        Typically called by the host application after ``on_tool_call`` returns
-        ``Decision.BLOCK`` with ``session.last_block.confirmable == True`` and
-        the user confirms ``session.last_block.untrusted_values``.
+        The sidecar treats each value as vouched for, like ``trusted_values``,
+        whether or not the session read it, so pass only values the user has
+        confirmed. Typically called by the host application after
+        ``on_tool_call`` returns ``Decision.BLOCK`` with
+        ``session.last_block.confirmable == True`` and the user confirms
+        ``session.last_block.untrusted_values``.
         """
         if isinstance(values, (str, bytes)):
             raise FirewallError("confirm values must be an iterable of strings, not a bare string")
