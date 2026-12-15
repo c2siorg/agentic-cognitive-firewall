@@ -149,3 +149,43 @@ def test_lost_session_stops_the_run(firewall):
     with pytest.raises(SessionStateError):
         session.on_tool_call("search", {})
     assert [request["hook_type"] for request in firewall.sent] == ["on_session_start", "on_tool_call"]
+
+
+def test_a_session_exposes_its_handle(firewall):
+    assert firewall.session().handle == HANDLE
+
+
+def test_resume_continues_a_session_without_registering_it_again(firewall):
+    created = firewall.session(session_id="run-1", allowed_tools=["search"])
+    resumed = Session.resume(firewall, created.id, created.handle)
+    resumed.on_prompt("hello")
+    resumed.on_tool_call("search", {"q": "x"})
+    hooks = [(p["hook_type"], p["session_id"], p.get("session_handle")) for p in firewall.sent]
+    assert hooks == [
+        ("on_session_start", "run-1", None),
+        ("on_prompt", "run-1", HANDLE),
+        ("on_tool_call", "run-1", HANDLE),
+    ]
+    assert resumed.id == "run-1" and resumed.handle == HANDLE and resumed.scope is None
+
+
+def test_a_resumed_session_the_sidecar_lost_stops_the_run(firewall):
+    resumed = Session.resume(firewall, "run-1", HANDLE)
+    firewall.verdicts["on_tool_call"] = Decision.BLOCK
+    firewall.replies["on_tool_call"] = b'{"session_error":"unavailable"}'
+    with pytest.raises(SessionStateError):
+        resumed.on_tool_call("send_money", {"recipient": "US13"})
+    assert [p["hook_type"] for p in firewall.sent] == ["on_tool_call"]
+
+
+@pytest.mark.parametrize("sid, handle", [
+    ("bad id!", HANDLE),
+    ("run-1", ""),
+    ("run-1", "A" * 32),
+    ("run-1", "a" * 31),
+    ("run-1", None),
+])
+def test_resume_rejects_a_malformed_id_or_handle(firewall, sid, handle):
+    with pytest.raises(FirewallError):
+        Session.resume(firewall, sid, handle)
+    assert firewall.sent == []

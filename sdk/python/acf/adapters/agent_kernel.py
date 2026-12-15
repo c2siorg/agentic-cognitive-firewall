@@ -14,10 +14,13 @@ runtime. This adapter plugs ACF into the two places that runtime offers:
   runs and the agent only reads screened output. One wrapper covers every framework, because every
   Agent Kernel runner sets the ``ToolContext`` the wrapper reads.
 
-Both use one ACF session per Agent Kernel session. The ACF session ID is kept
-in the Agent Kernel session's non-volatile cache, so a value the agent read in
-one turn is still untrusted in the next, and a task scope is declared once, on
-the session's first checked request.
+Both use one ACF session per Agent Kernel session. The ACF session ID and the
+sidecar's handle for it are kept in the Agent Kernel session's non-volatile
+cache, so a value the agent read in one turn is still untrusted in the next,
+and a task scope is declared once, on the session's first checked request. If
+the sidecar loses that session (it restarted, or the session expired), the
+Agent Kernel session is refused from then on rather than checked without its
+scope and taint: start a new Agent Kernel session.
 
 Enable the guardrail in Agent Kernel's config::
 
@@ -57,7 +60,7 @@ import threading
 from typing import Any, Callable, Iterable, Optional
 
 from ..firewall import Firewall
-from ..models import Decision, FirewallBlocked, FirewallError, SanitiseResult
+from ..models import Decision, FirewallBlocked, FirewallError, SanitiseResult, SessionStateError
 from ..session import Session as ACFSession
 from .langchain import BLOCKED_CALL, WITHHELD_RESULT
 
@@ -78,9 +81,15 @@ except ImportError:
 
 BLOCKED_REQUEST = "This request was blocked by policy."
 FIREWALL_UNAVAILABLE = "This request could not be checked, so it was not run."
+SESSION_LOST = (
+    "The firewall no longer holds this session's state, so the request was not run. "
+    "Start a new session."
+)
 
-# The key under which an Agent Kernel session keeps its ACF session ID.
+# The keys under which an Agent Kernel session keeps its ACF session ID and the
+# sidecar's handle for it.
 SESSION_KEY = "acf.session_id"
+HANDLE_KEY = "acf.session_handle"
 
 ScopeFactory = Callable[[Any, Any], Optional[dict]]
 
@@ -124,18 +133,31 @@ class ACFSessions:
     def get(self, ak_session: Any, agent: Any = None) -> ACFSession:
         """The ACF session for an Agent Kernel session, created on first use.
 
+        An ACF session created earlier, maybe by another process, is resumed
+        with its handle, not created again: its scope was declared then, and
+        the values it has read are in the sidecar. If the sidecar has lost it,
+        its calls raise ``SessionStateError``; a new one is not made in its
+        place, because it would start without that taint.
+
         Raises:
             FirewallError: If the sidecar rejects the task scope.
+            SessionStateError: If the Agent Kernel session has an ACF session ID
+                but no handle to resume it with.
         """
         cache = ak_session.get_non_volatile_cache()
         sid = cache.get(SESSION_KEY)
         if sid:
-            # Already created, maybe by another process: the scope was declared
-            # then, and a session's scope is declared only once.
-            return ACFSession(self.firewall, sid)
+            handle = cache.get(HANDLE_KEY)
+            if not handle:
+                raise SessionStateError(
+                    f"ACF session {sid} has no session handle, so it cannot be resumed; "
+                    "start a new Agent Kernel session"
+                )
+            return ACFSession.resume(self.firewall, sid, handle)
         kwargs = (self._scope(ak_session, agent) if self._scope is not None else None) or {}
         session = self.firewall.session(**kwargs)
         cache.set(SESSION_KEY, session.id)
+        cache.set(HANDLE_KEY, session.handle)
         return session
 
 
@@ -218,8 +240,9 @@ class ACFInputGuardrail(InputGuardrail if _AK_AVAILABLE else object):
     - BLOCK stops the run with a refusal reply, whatever the other requests in
       the batch say.
 
-    If the sidecar cannot be reached, or a sanitised text cannot be decoded,
-    the run is stopped: the guardrail fails closed.
+    If the sidecar cannot be reached, no longer holds the session's state, or
+    a sanitised text cannot be decoded, the run is stopped: the guardrail fails
+    closed.
 
     Args:
         sessions: Where to find the ACF session. Defaults to the one set by
@@ -254,6 +277,9 @@ class ACFInputGuardrail(InputGuardrail if _AK_AVAILABLE else object):
     async def on_run(self, session: Any, agent: Any, requests: list) -> Any:
         try:
             refusal = await asyncio.to_thread(self._screen, session, agent, requests)
+        except SessionStateError as exc:
+            logger.warning("acf-sdk: input guardrail refused a session the sidecar lost: %s", exc)
+            refusal = SESSION_LOST
         except FirewallError as exc:
             logger.warning("acf-sdk: input guardrail could not check the request: %s", exc)
             refusal = FIREWALL_UNAVAILABLE

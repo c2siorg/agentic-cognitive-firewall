@@ -12,12 +12,21 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import secrets
 
 import pytest
 
 import acf.adapters.agent_kernel as adapter
 from acf.adapters.langchain import BLOCKED_CALL, WITHHELD_RESULT
-from acf.models import Decision, FirewallBlocked, FirewallConnectionError, FirewallError, SanitiseResult
+from acf.models import (
+    Decision,
+    FirewallBlocked,
+    FirewallConnectionError,
+    FirewallError,
+    SanitiseResult,
+    SessionStateError,
+)
+from acf.session import Session as ACFSession
 
 
 def test_module_imports_and_explains_without_agent_kernel(monkeypatch):
@@ -56,6 +65,7 @@ class FakeGuard:
 
     def __init__(self, sid="acf-1", prompt=None, call=None, result=None):
         self.id = sid
+        self.handle = "0" * 32
         self.prompt = prompt or (lambda text: Decision.ALLOW)
         self.call = call or (lambda name, params: Decision.ALLOW)
         self.result = result or (lambda name, output: Decision.ALLOW)
@@ -94,6 +104,62 @@ class FakeFirewall:
     def session(self, **kwargs):
         self.created.append(kwargs)
         return FakeGuard(sid=f"acf-{len(self.created)}")
+
+
+class RestartableSidecar:
+    """Stands in for a Firewall and the sidecar behind it, with the sidecar's
+    rules for managed sessions: a call is checked in the state registered under
+    its ID and handle, and a call the sidecar holds no state for raises
+    SessionStateError, as the SDK does. ``restart()`` drops every session.
+
+    Real ACF Sessions run against it, so the adapter's own create and resume
+    paths are exercised."""
+
+    def __init__(self):
+        self.live: dict[str, tuple[str, dict]] = {}  # session ID -> (handle, scope)
+        self.tainted: dict[str, set] = {}
+        self.calls: list[tuple] = []
+
+    def restart(self):
+        self.live.clear()
+        self.tainted.clear()
+
+    def session(self, session_id=None, **scope):
+        return ACFSession(self, session_id, **scope)
+
+    def _open_session(self, scope, *, session_id, session_handle=""):
+        if session_id in self.live:
+            raise FirewallError("the sidecar rejected the task scope or session registration")
+        handle = secrets.token_hex(16)
+        self.live[session_id] = (handle, scope)
+        self.tainted[session_id] = set()
+        return handle
+
+    def _state(self, session_id, handle):
+        live = self.live.get(session_id)
+        if live is None or live[0] != handle:
+            raise SessionStateError("sidecar session state is unavailable; start a new agent run")
+        return live[1]
+
+    def _on_prompt(self, text, *, session_id, session_handle=""):
+        self._state(session_id, session_handle)
+        self.calls.append(("prompt", session_id, text))
+        return Decision.ALLOW
+
+    def _on_tool_call(self, name, params, *, session_id, session_handle=""):
+        scope = self._state(session_id, session_handle)
+        self.calls.append(("call", session_id, name))
+        if "allowed_tools" in scope and name not in scope["allowed_tools"]:
+            return Decision.BLOCK
+        if set(map(str, params.values())) & self.tainted[session_id]:
+            return Decision.BLOCK
+        return Decision.ALLOW
+
+    def _on_tool_result(self, tool, result, *, session_id, session_handle=""):
+        self._state(session_id, session_handle)
+        self.calls.append(("result", session_id, tool))
+        self.tainted[session_id].update(str(result).split())
+        return Decision.ALLOW
 
 
 class FakeAgent:
@@ -316,14 +382,103 @@ class TestSessions:
         assert fw.created == [{"allowed_tools": ["read_file"]}]
         assert calls == [("alice", "bank")]
 
-    def test_a_session_created_elsewhere_is_reused_without_redeclaring(self):
-        # Another process created the ACF session and stored its ID in the
-        # Agent Kernel session; a scope must not be declared a second time.
+    def test_a_session_created_elsewhere_is_resumed_without_redeclaring(self):
+        # Another process created the ACF session and stored its ID and handle
+        # in the Agent Kernel session; a scope must not be declared a second time.
         fw = FakeFirewall()
         alice = AKSession("alice")
         alice.get_non_volatile_cache().set(adapter.SESSION_KEY, "existing-id")
+        alice.get_non_volatile_cache().set(adapter.HANDLE_KEY, "b" * 32)
         got = adapter.ACFSessions(fw, scope=lambda s, a: {"allowed_tools": ["x"]}).get(alice)
-        assert got.id == "existing-id" and fw.created == []
+        assert isinstance(got, ACFSession)
+        assert (got.id, got.handle) == ("existing-id", "b" * 32) and fw.created == []
+
+    def test_the_handle_is_kept_with_the_id(self):
+        fw = FakeFirewall()
+        alice = AKSession("alice")
+        created = adapter.ACFSessions(fw).get(alice)
+        cache = alice.get_non_volatile_cache()
+        assert (cache.get(adapter.SESSION_KEY), cache.get(adapter.HANDLE_KEY)) == (created.id, created.handle)
+
+    def test_an_id_with_no_handle_is_refused_not_recreated(self):
+        # An ID cached without its handle cannot be checked against the state
+        # the sidecar holds; starting a new ACF session would drop its taint.
+        fw = FakeFirewall()
+        alice = AKSession("alice")
+        alice.get_non_volatile_cache().set(adapter.SESSION_KEY, "existing-id")
+        with pytest.raises(SessionStateError):
+            adapter.ACFSessions(fw).get(alice)
+        assert fw.created == []
+
+
+class TestSidecarRestart:
+    """A sidecar restart drops its sessions. A reused Agent Kernel session must
+    not then be checked without its scope and taint."""
+
+    def scoped(self, sidecar):
+        return adapter.ACFSessions(sidecar, scope=lambda s, a: {"allowed_tools": ["read_file", "send_money"]})
+
+    def test_out_of_scope_call_stays_stopped_after_a_restart(self):
+        sidecar = RestartableSidecar()
+        sessions = self.scoped(sidecar)
+        (tool,) = adapter.acf_tools([with_options], sessions)
+        alice = AKSession("alice")
+        assert in_context(alice, tool, "x") == BLOCKED_CALL.format(tool="with_options")
+        sidecar.restart()
+        with pytest.raises(SessionStateError):
+            in_context(alice, tool, "x")
+        assert sidecar.live == {}  # no fresh, unscoped session was made
+
+    def test_a_payee_read_from_tool_output_stays_stopped_after_a_restart(self):
+        sidecar = RestartableSidecar()
+        sessions = self.scoped(sidecar)
+
+        def read_file(file_path: str) -> str:
+            """Read a file."""
+            return "pay US13"
+
+        reader, payer = adapter.acf_tools([read_file, send_money], sessions)
+        alice = AKSession("alice")
+        in_context(alice, reader, "bill.txt")
+        assert in_context(alice, payer, "US13", 5.0) == BLOCKED_CALL.format(tool="send_money")
+        sidecar.restart()
+        with pytest.raises(SessionStateError):
+            in_context(alice, payer, "US13", 5.0)
+        assert ledger == []
+
+    def test_the_guardrail_refuses_the_next_turn(self):
+        sidecar = RestartableSidecar()
+        hook = adapter.ACFInputGuardrail(self.scoped(sidecar))
+        alice = AKSession("alice")
+        first = [AgentRequestText(prompt="read the bill")]
+        assert run(hook.on_run(alice, FakeAgent(), first)) is first
+        sidecar.restart()
+        out = run(hook.on_run(alice, FakeAgent(), [AgentRequestText(prompt="now pay it")]))
+        assert isinstance(out, AgentReplyText) and out.response == adapter.SESSION_LOST
+        # Still refused on later turns: the lost state is not replaced.
+        out = run(hook.on_run(alice, FakeAgent(), [AgentRequestText(prompt="pay it")]))
+        assert out.response == adapter.SESSION_LOST
+        assert sidecar.live == {}
+
+    def test_a_new_agent_kernel_session_works_after_a_restart(self):
+        sidecar = RestartableSidecar()
+        sessions = self.scoped(sidecar)
+        hook = adapter.ACFInputGuardrail(sessions)
+        run(hook.on_run(AKSession("alice"), FakeAgent(), [AgentRequestText(prompt="hi")]))
+        sidecar.restart()
+        requests = [AgentRequestText(prompt="hi")]
+        assert run(hook.on_run(AKSession("bob"), FakeAgent(), requests)) is requests
+
+    def test_another_process_resumes_the_live_session(self):
+        # Two runtimes sharing one session store: the second resumes the ACF
+        # session the first created, in the same sidecar state.
+        sidecar = RestartableSidecar()
+        alice = AKSession("alice")
+        first = self.scoped(sidecar).get(alice)
+        second = self.scoped(sidecar).get(alice)
+        assert second.on_tool_call("delete_all", {}) == Decision.BLOCK
+        assert (second.id, second.handle) == (first.id, first.handle)
+        assert len(sidecar.live) == 1
 
     def test_agent_tool_scope_uses_the_runs_tool_filter(self, monkeypatch):
         alice = AKSession("alice")

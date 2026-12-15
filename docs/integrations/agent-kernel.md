@@ -13,16 +13,24 @@ integration. ([#123](https://github.com/c2siorg/agentic-cognitive-firewall/issue
 - **Input guardrail.** `ACFInputGuardrail` is an Agent Kernel `InputGuardrail`,
   enabled from Agent Kernel's config with `guardrail.input.enabled: true` and
   `type: acf.adapters.agent_kernel.ACFInputGuardrail`. It runs `on_prompt` on
-  each text request, and on what a human types when answering a paused run.
-  BLOCK stops the run with a refusal reply; SANITISE replaces the text.
+  each text request, and on every string a human sends when answering a
+  paused run, at any depth of the resume payload, dictionary keys included.
+  BLOCK stops the run with a refusal reply; SANITISE replaces the text. A
+  payload nested more than 32 levels, holding more than 256 strings, or holding
+  anything but JSON values stops the run.
 - **Tools.** `acf_tools([...])` wraps the plain tool functions before
   `LangGraphToolBuilder.bind`. Each call runs `on_tool_call` before the tool and
-  `on_tool_result` after it. The wrapper finds the running Agent Kernel session
+  `on_tool_result` after it. Only ALLOW runs the tool: for a tool call the
+  sidecar's SANITISE carries redacted text, not arguments to run with, so it
+  stops the call like a BLOCK. The wrapper finds the running Agent Kernel session
   through `ToolContext`, which every Agent Kernel runner sets, so the same
   wrapper works for each framework's `ToolBuilder`.
-- **Sessions.** One ACF session per Agent Kernel session. The ACF session ID is
-  kept in the Agent Kernel session's non-volatile cache, and the task scope set
-  with `configure(scope=...)` is declared on the session's first request.
+- **Sessions.** One ACF session per Agent Kernel session. The ACF session ID
+  and the sidecar's handle for it are kept in the Agent Kernel session's
+  non-volatile cache, and the task scope set with `configure(scope=...)` is
+  declared on the session's first request. Later turns, in this process or
+  another, resume that session with `Session.resume`; they do not register it
+  again.
 
 ## What I observed
 
@@ -65,9 +73,13 @@ LangGraph 1.2.25 and langchain-core 1.9.1. These are sidecar timings only.
   adapter decodes it before handing it to the agent.
 - **A scope is fixed for the whole Agent Kernel session.** An Agent Kernel
   session spans many turns, while an ACF scope is declared once. A turn that
-  needs another tool needs a new session. A restarted sidecar forgets its
-  sessions; after that, a reused Agent Kernel session is checked without its
-  scope or the values it had read.
+  needs another tool needs a new session.
+- **A restarted sidecar forgets its sessions.** Its scope and the values it
+  had read are gone, so the adapter does not carry on in a fresh ACF session:
+  the sidecar reports the lost state (#128), the guardrail refuses each later
+  turn of that Agent Kernel session, and a wrapped tool raises
+  `SessionStateError` instead of running. A new Agent Kernel session works as
+  before.
 - **A turn that a guardrail stops is not stored.** Agent Kernel saves the
   session only after a completed run. With a persistent session store, the ACF
   session ID set during a blocked first turn is not kept, and the next turn
