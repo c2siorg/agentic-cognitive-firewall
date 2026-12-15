@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -109,5 +110,60 @@ func TestSession_MalformedIDIsHardBlocked(t *testing.T) {
 	}
 	if store.Len() != 0 {
 		t.Errorf("malformed IDs created %d sessions", store.Len())
+	}
+}
+
+func TestManagedSession_RejectsEvictionAndStoreReplacement(t *testing.T) {
+	store := state.NewTTLStore(time.Minute, 1)
+	t.Cleanup(store.Stop)
+	pl := sessionPipeline(store, &stateCapture{verdict: "ALLOW"})
+	open := &riskcontext.RiskContext{
+		HookType: "on_session_start", Provenance: "developer", SessionID: "managed", Payload: map[string]any{},
+	}
+	started := pl.Run(open)
+	if started.Decision != decision.Allow || started.SessionHandle == "" {
+		t.Fatalf("registration = %+v, want handle", started)
+	}
+
+	managedPrompt := func() *riskcontext.RiskContext {
+		rc := prompt("managed")
+		rc.SessionHandle = started.SessionHandle
+		return rc
+	}
+	if got := pl.Run(managedPrompt()); got.Decision != decision.Allow {
+		t.Fatalf("live session: %+v", got)
+	}
+
+	stage := NewSessionStage(store)
+	inFlight := managedPrompt()
+	if stage.Run(inFlight) {
+		t.Fatal("live request should reach policy")
+	}
+	store.Update("other", func(*state.Session) {})
+	result := Result{Decision: decision.Allow}
+	stage.Record(inFlight, &result)
+	if result.Decision != decision.Block || !result.SessionUnavailable {
+		t.Fatalf("decision at commit after eviction: %+v", result)
+	}
+
+	replacement := state.NewTTLStore(time.Minute, 1)
+	t.Cleanup(replacement.Stop)
+	other := sessionPipeline(replacement, &stateCapture{verdict: "ALLOW"})
+	other.cfg.Pipeline.StrictMode = false
+	if got := other.Run(managedPrompt()); got.Decision != decision.Block || !got.SessionUnavailable {
+		t.Fatalf("missing state after restart: %+v", got)
+	}
+}
+
+func TestManagedSession_RegistrationRequiresPolicyApproval(t *testing.T) {
+	store := state.NewTTLStore(time.Minute, 1)
+	t.Cleanup(store.Stop)
+	pl := sessionPipeline(store, &mockEvaluator{err: errors.New("policy unavailable")})
+	rc := &riskcontext.RiskContext{
+		HookType: "on_session_start", Provenance: "developer", SessionID: "managed", Payload: map[string]any{},
+	}
+	got := pl.Run(rc)
+	if got.Decision != decision.Block || got.SessionHandle != "" || store.Len() != 0 {
+		t.Fatalf("registration during a policy failure: %+v, sessions=%d", got, store.Len())
 	}
 }

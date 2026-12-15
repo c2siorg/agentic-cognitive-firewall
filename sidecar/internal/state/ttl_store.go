@@ -74,17 +74,47 @@ func (t *TTLStore) Update(sessionID string, fn func(*Session)) {
 	defer t.mu.Unlock()
 	now := t.now()
 	e, ok := t.sessions[sessionID]
-	if ok && !now.Before(e.expires) {
-		delete(t.sessions, sessionID)
-		ok = false
+	if !ok || !now.Before(e.expires) {
+		e = t.createLocked(sessionID, "", now)
 	}
-	if !ok {
-		if len(t.sessions) >= t.max {
-			t.makeRoomLocked(now)
-		}
-		e = &entry{s: &Session{ID: sessionID, Created: now}}
-		t.sessions[sessionID] = e
+	t.updateLocked(e, now, fn)
+}
+
+// Create registers a managed session without replacing a live entry.
+func (t *TTLStore) Create(sessionID, handle string, fn func(*Session)) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	if e := t.sessions[sessionID]; e != nil && now.Before(e.expires) {
+		return false
 	}
+	t.updateLocked(t.createLocked(sessionID, handle, now), now, fn)
+	return true
+}
+
+// UpdateExisting commits only if the original managed session is still live.
+func (t *TTLStore) UpdateExisting(sessionID, handle string, fn func(*Session)) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	e := t.sessions[sessionID]
+	if e == nil || e.s.Handle != handle || !now.Before(e.expires) {
+		return false
+	}
+	t.updateLocked(e, now, fn)
+	return true
+}
+
+func (t *TTLStore) createLocked(sessionID, handle string, now time.Time) *entry {
+	if len(t.sessions) >= t.max {
+		t.makeRoomLocked(now)
+	}
+	e := &entry{s: &Session{ID: sessionID, Handle: handle, Created: now}}
+	t.sessions[sessionID] = e
+	return e
+}
+
+func (t *TTLStore) updateLocked(e *entry, now time.Time, fn func(*Session)) {
 	fn(e.s)
 	e.s.LastSeen = now
 	e.expires = now.Add(t.ttl)

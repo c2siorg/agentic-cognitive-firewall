@@ -89,7 +89,7 @@ def test_decode_request_bad_magic():
 
 def test_decode_request_bad_version():
     frame    = bytearray(encode_request(PAYLOAD, KEY))
-    frame[1] = 0x02
+    frame[1] = 0x03
     with pytest.raises(FrameError, match="unsupported version"):
         decode_request(bytes(frame))
 

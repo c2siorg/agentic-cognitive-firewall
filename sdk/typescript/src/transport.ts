@@ -5,7 +5,7 @@
  */
 import { createConnection } from "node:net";
 
-import { decodeResponse, encodeRequest, RESPONSE_HEADER_SIZE } from "./frame";
+import { decodeResponse, encodeRequest, RESPONSE_HEADER_SIZE, VERSION } from "./frame";
 import { FirewallConnectionError, FrameError } from "./models";
 
 export const DEFAULT_SOCKET_PATH = process.platform === "win32" ? "\\\\.\\pipe\\acf" : "/tmp/acf.sock";
@@ -17,8 +17,8 @@ export class Transport {
   constructor(readonly socketPath: string, private readonly key: Buffer, private readonly timeoutMs = 10_000) {}
 
   /** Sign and send a payload; resolve to the decoded response. */
-  async send(payload: Buffer): Promise<{ decision: number; sanitisedPayload: Buffer }> {
-    const frame = encodeRequest(payload, this.key);
+  async send(payload: Buffer, version: number = VERSION): Promise<{ decision: number; sanitisedPayload: Buffer }> {
+    const frame = encodeRequest(payload, this.key, undefined, version);
     let lastError: unknown;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {

@@ -17,6 +17,7 @@ func init() {
 	// on_task declares a session's scope. It comes from the developer's code,
 	// not from content, hence its own provenance.
 	Register(Hook{Name: "on_task", Policy: "acf.policy.task", Provenance: "developer", Input: taskInput})
+	Register(Hook{Name: "on_session_start", Policy: "acf.policy.task", Provenance: "developer", Input: taskInput})
 	// on_tool_result screens a tool's output before the agent reads it, with
 	// the producing tool named so policy can tell sources apart.
 	Register(Hook{

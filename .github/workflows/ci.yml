@@ -71,6 +71,25 @@ jobs:
           pip install langchain-core
           python -m pytest tests/adapters -v
 
+  agent-kernel:
+    name: Agent Kernel adapter
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Agent Kernel needs Python 3.12+.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the SDK with Agent Kernel
+        working-directory: sdk/python
+        run: pip install -e ".[dev,agentkernel]" "agentkernel[langgraph]>=0.10,<0.11"
+
+      - name: pytest (Agent Kernel adapter against real Agent Kernel)
+        working-directory: sdk/python
+        run: python -m pytest tests/adapters/test_agent_kernel.py -v
+
   typescript:
     name: TypeScript tests
     runs-on: ubuntu-latest
@@ -98,9 +117,10 @@ jobs:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
 
+      # 3.12 so the Agent Kernel example runs too; the SDK's own tests cover 3.10.
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: "3.12"
 
       - uses: actions/setup-node@v4
         with:
@@ -108,7 +128,7 @@ jobs:
 
       - name: Install the SDKs
         run: |
-          pip install -e sdk/python langchain-core
+          pip install -e sdk/python langchain-core "agentkernel[langgraph]>=0.10,<0.11"
           cd sdk/typescript && npm ci --no-audit --no-fund && npm run build
 
       - name: Run every example
