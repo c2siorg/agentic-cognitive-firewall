@@ -6,12 +6,12 @@ LangGraph, CrewAI, Google ADK, PydanticAI, smolagents and others) behind one
 runtime. This adapter plugs ACF into the two places that runtime offers:
 
 - ``ACFInputGuardrail`` is an Agent Kernel input guardrail. It runs
-  ``on_prompt`` on every text request, and on the words a human types when
-  answering a paused run, before the agent sees them.
+  ``on_prompt`` on every text request, and on every string a human sends when
+  answering a paused run, however deeply nested, before the agent sees them.
 - ``acf_tools`` wraps plain tool functions before they are bound with a
   framework's ``ToolBuilder``. Each call runs ``on_tool_call`` before the tool
-  and ``on_tool_result`` after it, so a blocked call never runs and the agent
-  only reads screened output. One wrapper covers every framework, because every
+  and ``on_tool_result`` after it, so a call the sidecar does not allow never
+  runs and the agent only reads screened output. One wrapper covers every framework, because every
   Agent Kernel runner sets the ``ToolContext`` the wrapper reads.
 
 Both use one ACF session per Agent Kernel session. The ACF session ID is kept
@@ -211,7 +211,7 @@ class ACFInputGuardrail(InputGuardrail if _AK_AVAILABLE else object):
     """ACF as an Agent Kernel input guardrail.
 
     Runs ``on_prompt`` on each text request and on the human's words in a
-    resume request (a decision's message and the strings in its payload):
+    resume request (a decision's message and every string in its payload):
 
     - ALLOW leaves the request as it is;
     - SANITISE replaces the text with the sidecar's cleaned version;
@@ -296,34 +296,61 @@ class _Blocked(Exception):
     pass
 
 
+# A human's answer is JSON. Deeper nesting, or more strings, than this is
+# refused rather than checked: a real answer is far smaller, and each string
+# is one sidecar call.
+MAX_PAYLOAD_DEPTH = 32
+MAX_PAYLOAD_STRINGS = 256
+
+
 def _screen_decision(decision: Any, check: Callable[[str], str | None]) -> None:
     """Check the text a human wrote when answering a paused run.
 
-    Agent Kernel hands a decision's message and the strings in its payload to
-    the agent much as it hands it a prompt. Only the strings one level down are
-    checked, the same as Agent Kernel's own guardrails.
+    Agent Kernel hands a decision's message and payload to the agent much as it
+    hands it a prompt, and a framework may pass the payload on whole (LangGraph
+    resumes the node with it). So every string in the payload is checked, at any
+    depth, dictionary keys included, and replaced when the sidecar sanitises it.
+    A payload that is nested too deeply, holds too many strings, or holds
+    anything but JSON values stops the run.
     """
     if decision.message:
         cleaned = check(decision.message)
         if cleaned is not None:
             decision.message = cleaned
-    payload = decision.payload
-    if isinstance(payload, str):
-        cleaned = check(payload)
-        if cleaned is not None:
-            decision.payload = cleaned
-    elif isinstance(payload, list):
-        for i, value in enumerate(payload):
-            if isinstance(value, str):
-                cleaned = check(value)
-                if cleaned is not None:
-                    payload[i] = cleaned
-    elif isinstance(payload, dict):
-        for key, value in payload.items():
-            if isinstance(value, str):
-                cleaned = check(value)
-                if cleaned is not None:
-                    payload[key] = cleaned
+    if decision.payload is not None:
+        budget = [MAX_PAYLOAD_STRINGS]
+        decision.payload = _screen_value(decision.payload, check, 0, budget)
+
+
+def _screen_value(value: Any, check: Callable[[str], str | None], depth: int, budget: list[int]) -> Any:
+    """``value`` with every string in it checked, as a new value."""
+    if isinstance(value, str):
+        if not value:
+            return value
+        budget[0] -= 1
+        if budget[0] < 0:
+            raise _Blocked
+        cleaned = check(value)
+        return value if cleaned is None else cleaned
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if depth >= MAX_PAYLOAD_DEPTH:
+        raise _Blocked
+    if isinstance(value, (list, tuple)):
+        return type(value)(_screen_value(item, check, depth + 1, budget) for item in value)
+    if isinstance(value, dict):
+        out: dict[Any, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise _Blocked
+            key = _screen_value(key, check, depth + 1, budget)
+            if key in out:
+                # Two keys sanitised to the same text: neither can be kept as sent.
+                raise _Blocked
+            out[key] = _screen_value(item, check, depth + 1, budget)
+        return out
+    # Not a JSON value, so its text cannot be found and checked.
+    raise _Blocked
 
 
 def _prompt_text(requests: list) -> str:
@@ -350,7 +377,7 @@ def acf_tools(
         sessions: Where to find the ACF session. Defaults to the one set by
             ``configure``.
         raise_on_block: Raise ``FirewallBlocked`` instead of returning a
-            refusal the agent can read when a call is blocked.
+            refusal the agent can read when a call is blocked or sanitised.
 
     Returns:
         The wrapped functions, in the same order.
@@ -389,7 +416,11 @@ def _guard(func: Callable, sessions: ACFSessions | None, raise_on_block: bool) -
                 f"{name} was called outside an Agent Kernel run; acf_tools needs its ToolContext"
             ) from exc
         guard = (sessions or default_sessions()).get(context.session, context.agent)
-        if guard.on_tool_call(name, arguments(args, kwargs)) == Decision.BLOCK:
+        # Anything but ALLOW stops the call. A SANITISE does too: for a tool call
+        # the sidecar sends back redacted text, not arguments the call could run
+        # with, and running it with the original arguments would ignore the
+        # decision.
+        if guard.on_tool_call(name, arguments(args, kwargs)) is not Decision.ALLOW:
             if raise_on_block:
                 raise FirewallBlocked(f"ACF blocked {name}", hook="on_tool_call")
             return guard, BLOCKED_CALL.format(tool=name)
@@ -397,11 +428,12 @@ def _guard(func: Callable, sessions: ACFSessions | None, raise_on_block: bool) -
 
     def after(guard: ACFSession, output: Any) -> Any:
         screened = guard.on_tool_result(name, output)
-        if isinstance(screened, SanitiseResult):
+        if screened is Decision.ALLOW:
+            return output
+        if isinstance(screened, SanitiseResult) and screened.sanitised_text is not None:
             return screened.sanitised_text
-        if screened == Decision.BLOCK:
-            return WITHHELD_RESULT.format(tool=name)
-        return output
+        # BLOCK, or a SANITISE whose text could not be decoded.
+        return WITHHELD_RESULT.format(tool=name)
 
     if inspect.iscoroutinefunction(func):
 
