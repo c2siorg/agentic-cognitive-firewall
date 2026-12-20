@@ -264,7 +264,7 @@ Startup sequence:
 1. `config.LoadOrDefault("config/sidecar.yaml")` — load config, fall back to defaults
 2. `crypto.NewSignerFromEnv()` — load HMAC key
 3. `crypto.NewNonceStore(5 * time.Minute)` — start nonce TTL eviction
-4. `config.LoadPatterns(cfg.PolicyDir)` — load jailbreak patterns (warns if missing, continues with empty list)
+4. `config.LoadPatterns(cfg.PolicyDir)` — load jailbreak patterns (fails startup if the file is missing, corrupt, or has no usable patterns — running with an empty list would silently disable lexical scanning)
 5. Build pipeline with all four stages
 6. Resolve IPC address (env var → config file → platform default)
 7. Start `transport.Listener` with pipeline wired in

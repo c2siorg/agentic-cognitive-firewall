@@ -228,28 +228,45 @@ func TestLoadPatterns_MissingFile(t *testing.T) {
 	}
 }
 
-func TestLoadPatterns_EmptyPatternsWarns(t *testing.T) {
+// An empty pattern list must fail the load, not warn and continue: with no
+// patterns the lexical scan stage is a no-op, so starting anyway would fail
+// open. Same contract as a missing policy_config.yaml.
+func TestLoadPatterns_EmptyPatternsFails(t *testing.T) {
 	dir := t.TempDir()
 	dataDir := filepath.Join(dir, "data")
 	os.MkdirAll(dataDir, 0o755)
 	os.WriteFile(filepath.Join(dataDir, "jailbreak_patterns.json"), []byte(`{"_version":"2.1.0","patterns":[]}`), 0o644)
 
-	var buf bytes.Buffer
-	prevWriter := log.Writer()
-	prevFlags := log.Flags()
-	log.SetOutput(&buf)
-	log.SetFlags(0)
-	defer log.SetOutput(prevWriter)
-	defer log.SetFlags(prevFlags)
-
 	p, err := LoadPatterns(dir)
-	if err != nil {
-		t.Fatalf("LoadPatterns: %v", err)
+	if err == nil {
+		t.Fatalf("expected error for empty patterns file, got %d patterns", len(p.Patterns))
 	}
-	if len(p.Patterns) != 0 {
-		t.Fatalf("expected 0 patterns, got %d", len(p.Patterns))
+	if !strings.Contains(err.Error(), "no usable jailbreak patterns") {
+		t.Fatalf("expected no-usable-patterns error, got %q", err)
 	}
-	if !strings.Contains(buf.String(), "no usable jailbreak patterns") {
-		t.Fatalf("expected empty-pattern warning, got %q", buf.String())
+}
+
+// Entries that all fail to parse leave zero usable patterns, which must
+// fail the same way as an explicitly empty list.
+func TestLoadPatterns_AllEntriesUnusableFails(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	os.MkdirAll(dataDir, 0o755)
+	os.WriteFile(filepath.Join(dataDir, "jailbreak_patterns.json"),
+		[]byte(`{"_version":"2.1.0","patterns":[123,{"id":"jp-x","category":"instruction_override"},""]}`), 0o644)
+
+	if _, err := LoadPatterns(dir); err == nil {
+		t.Fatal("expected error when no pattern entry is usable")
+	}
+}
+
+func TestLoadPatterns_CorruptJSONFails(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	os.MkdirAll(dataDir, 0o755)
+	os.WriteFile(filepath.Join(dataDir, "jailbreak_patterns.json"), []byte(`{"patterns": [`), 0o644)
+
+	if _, err := LoadPatterns(dir); err == nil {
+		t.Fatal("expected error for corrupt patterns file")
 	}
 }

@@ -51,11 +51,15 @@ func main() {
 	nonceStore := crypto.NewNonceStore(5 * time.Minute)
 	defer nonceStore.Stop()
 
-	// 4. Load jailbreak patterns.
+	// 4. Load jailbreak patterns. Fail closed: without patterns the lexical
+	// scan stage is a no-op, so a missing/corrupt/empty patterns file must
+	// stop startup rather than silently disable that layer — mirroring how
+	// a missing policy_config.yaml fails the OPA engine load below.
 	patterns, err := config.LoadPatterns(cfg.PolicyDir)
 	if err != nil {
-		log.Printf("sidecar: warning — could not load jailbreak patterns: %v (scan stage will run with no patterns)", err)
-		patterns = &config.Patterns{}
+		log.Fatalf("sidecar: failed to load jailbreak patterns: %v\n"+
+			"  Check that policy_dir (%s) contains data/jailbreak_patterns.json "+
+			"with at least one usable pattern.", err, cfg.PolicyDir)
 	}
 
 	// 5. Initialize OPA policy engine.
