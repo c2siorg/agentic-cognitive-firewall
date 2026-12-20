@@ -233,6 +233,11 @@ type Patterns struct {
 // LoadPatterns reads and parses jailbreak_patterns.json from policyDir.
 // Supports both structured entries (objects with a "pattern" field) and
 // flat string arrays for backward compatibility.
+//
+// The file is required, and so is at least one usable pattern in it.
+// Without patterns the lexical scan stage is a no-op, so a missing,
+// corrupt or empty patterns file fails the load instead of failing open —
+// the same contract loadPolicyData applies to policy_config.yaml.
 func LoadPatterns(policyDir string) (*Patterns, error) {
 	path := filepath.Join(policyDir, "data", "jailbreak_patterns.json")
 	data, err := os.ReadFile(path)
@@ -283,7 +288,7 @@ func LoadPatterns(policyDir string) (*Patterns, error) {
 	}
 
 	if len(strs) == 0 {
-		log.Printf("config: warning: no usable jailbreak patterns loaded from %s; lexical matching disabled", path)
+		return nil, fmt.Errorf("config: no usable jailbreak patterns in %s; refusing to run with lexical matching disabled", path)
 	}
 
 	return &Patterns{Version: raw.Version, Patterns: strs, Entries: entries}, nil
