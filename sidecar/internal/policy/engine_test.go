@@ -3,6 +3,7 @@ package policy
 import (
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -285,4 +286,50 @@ func TestEngine_Concurrency(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// The SDKs send each on_context chunk as a bare string payload, so the
+// chunk-size rule in context.rego must see payload_size_bytes for that
+// shape too — not only for a map payload with a "content" field.
+func TestEngine_OnContext_OversizedStringChunkSanitises(t *testing.T) {
+	eng := newTestEngine(t)
+	rc := &riskcontext.RiskContext{
+		HookType:   "on_context",
+		Provenance: "rag",
+		Score:      0.0,
+		Payload:    strings.Repeat("x", 20000),
+	}
+	decision, targets, err := eng.Evaluate(rc)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if decision != "SANITISE" {
+		t.Errorf("expected SANITISE for oversized string chunk, got %q (targets=%v)", decision, targets)
+	}
+	found := false
+	for _, target := range targets {
+		if target == "split_chunk" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected split_chunk target, got %v", targets)
+	}
+}
+
+func TestEngine_OnContext_SmallStringChunkAllows(t *testing.T) {
+	eng := newTestEngine(t)
+	rc := &riskcontext.RiskContext{
+		HookType:   "on_context",
+		Provenance: "rag",
+		Score:      0.0,
+		Payload:    "a short retrieved chunk",
+	}
+	decision, targets, err := eng.Evaluate(rc)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if decision != "ALLOW" {
+		t.Errorf("expected ALLOW for small string chunk, got %q (targets=%v)", decision, targets)
+	}
 }

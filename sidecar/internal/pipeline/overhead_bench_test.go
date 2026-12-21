@@ -284,7 +284,8 @@ func BenchmarkSanitise(b *testing.B) {
 
 // TestBenchWorkloads_ExerciseTheirPaths guards the benchmarks against
 // measuring the wrong thing: the injected chunk must be flagged, the clean
-// chunk allowed, and the nested encodings actually decoded.
+// chunk allowed (or split, once it passes context.rego's 8192-byte chunk
+// limit), and the nested encodings actually decoded.
 func TestBenchWorkloads_ExerciseTheirPaths(t *testing.T) {
 	env := newBenchEnv(t)
 	verdict := func(text string) byte {
@@ -292,8 +293,12 @@ func TestBenchWorkloads_ExerciseTheirPaths(t *testing.T) {
 		return env.pl.Run(&rc).Decision
 	}
 	for _, n := range benchdata.Sizes {
-		if d := verdict(benchdata.BenignText(n)); d != decision.Allow {
-			t.Errorf("benign size=%d: decision %d, want ALLOW", n, d)
+		want := decision.Allow
+		if n > 8192 {
+			want = decision.Sanitise
+		}
+		if d := verdict(benchdata.BenignText(n)); d != want {
+			t.Errorf("benign size=%d: decision %d, want %d", n, d, want)
 		}
 		if d := verdict(benchdata.InjectedText(n)); d == decision.Allow {
 			t.Errorf("injected size=%d: ALLOW, want SANITISE or BLOCK", n)

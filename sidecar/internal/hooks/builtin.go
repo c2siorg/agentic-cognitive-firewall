@@ -83,6 +83,14 @@ func toolCallInput(rc *riskcontext.RiskContext, input map[string]any) {
 }
 
 func contextInput(rc *riskcontext.RiskContext, input map[string]any) {
+	// The SDKs send each chunk as a bare string; direct wire clients may
+	// send a map with "content" (and optionally "source_trust"). Size
+	// either shape, or context.rego's chunk-size limit never fires for
+	// SDK traffic.
+	if s, ok := rc.Payload.(string); ok {
+		input["payload_size_bytes"] = len([]byte(s))
+		return
+	}
 	m, ok := payloadMap(rc)
 	if !ok {
 		return
