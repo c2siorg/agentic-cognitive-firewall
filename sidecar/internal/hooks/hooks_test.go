@@ -83,7 +83,7 @@ func TestInputBuildersProduceTheExpectedFields(t *testing.T) {
 		{"on_memory", map[string]any{"op": "write", "value": "abc", "hmac_valid": true},
 			map[string]any{"memory_op": "write", "payload_size_bytes": 3,
 				"integrity": map[string]any{"hmac_valid": true}}},
-		{"on_context", "a plain string chunk", map[string]any{}},
+		{"on_context", "a plain string chunk", map[string]any{"payload_size_bytes": 20}},
 	}
 	for _, c := range cases {
 		h, _ := Lookup(c.hook)
