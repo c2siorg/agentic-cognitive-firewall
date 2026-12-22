@@ -11,7 +11,7 @@
       },
       {
         "path": "policies/v1/data/policy_config.yaml",
-        "sha256": "98d62350c80f1381055656a2b95928047f71f811d4d33d03027f15bb364c10d2"
+        "sha256": "003da4c3c046adda89fd21cdb4539b3e1da2167bf71bf005e33fcfca0c3eec41"
       },
       {
         "path": "config/sidecar.yaml",

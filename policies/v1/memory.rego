@@ -4,7 +4,7 @@
 #   Detection   → write_time_content_scan SANITISE
 #   Integrity   → write_time_hmac_stamp STAMP, read_time_hmac_verify BLOCK
 #   Trust       → write_provenance_tag TAG, read_time_trust_weight ALLOW/LOW_TRUST
-#   Containment → memory_entry_size_limit BLOCK
+#   Containment → memory_entry_size_limit BLOCK, memory_key_allowlist BLOCK
 
 package acf.policy.memory
 
@@ -38,11 +38,13 @@ decision := "SANITISE" if {
     input.memory_op == "write"
     _has_content_scan_signal
     not _exceeds_size_limit
+    not _key_not_allowed
 }
 
 sanitise_targets contains "memory_value" if {
     input.memory_op == "write"
     _has_content_scan_signal
+    not _key_not_allowed
 }
 
 # ---------------------------------------------------------------------
@@ -54,6 +56,20 @@ sanitise_targets contains "memory_value" if {
 decision := "BLOCK" if {
     input.memory_op == "write"
     _exceeds_size_limit
+}
+
+# ---------------------------------------------------------------------
+# Containment — memory key allowlist → BLOCK
+# The scan stage emits memory:key_not_allowed when the key is outside
+# memory_key_allowlist in config/sidecar.yaml (empty = allow all, so
+# the signal only fires when an operator configured an allowlist).
+# Without this rule the signal (weight 0.7) could not change the
+# verdict and disallowed keys were ALLOWed. Applies to reads and
+# writes: the allowlist restricts memory to known-safe keys.
+# ---------------------------------------------------------------------
+
+decision := "BLOCK" if {
+    _key_not_allowed
 }
 
 # ---------------------------------------------------------------------
@@ -76,17 +92,20 @@ metadata := {"action": "low_trust_marker"} if {
     input.provenance == "internal"
     not _has_content_scan_signal
     not _exceeds_size_limit
+    not _key_not_allowed
     input.score < 0.4
 } else := {"action": "tag_provenance", "provenance": input.provenance, "trust_level": "unverified"} if {
     input.memory_op == "write"
     input.provenance != "internal"
     not _has_content_scan_signal
     not _exceeds_size_limit
+    not _key_not_allowed
     input.score < 0.4
 } else := {"action": "stamp_hmac", "provenance": input.provenance} if {
     input.memory_op == "write"
     not _has_content_scan_signal
     not _exceeds_size_limit
+    not _key_not_allowed
     input.score < 0.4
 } else := {}
 
@@ -111,4 +130,9 @@ _has_content_scan_signal if {
 _has_content_scan_signal if {
     some sig in input.signals
     sig.category == "jailbreak_pattern"
+}
+
+_key_not_allowed if {
+    some sig in input.signals
+    sig.category == "memory:key_not_allowed"
 }

@@ -22,8 +22,6 @@ tool_allowlist:          # tools permitted by allowlist gate; empty = block all;
   - get_weather
   - read_file
 
-memory_key_allowlist: [] # permitted memory keys; empty = allow all
-
 destination_allowlist:    # permitted network destinations for tool calls; omit key = allow all
   - api.example.com
   - cdn.example.com
