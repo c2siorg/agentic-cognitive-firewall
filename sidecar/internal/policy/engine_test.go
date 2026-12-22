@@ -244,6 +244,32 @@ func TestEngine_OnMemory_BLOCK_InvalidHMAC(t *testing.T) {
 	}
 }
 
+// Regression: a benign write to a key outside memory_key_allowlist
+// carries the scan stage's memory:key_not_allowed signal (weight 0.7).
+// memory.rego never read that category and has no score threshold, so
+// the write was ALLOWed despite the configured allowlist.
+func TestEngine_OnMemory_BLOCK_KeyNotAllowed(t *testing.T) {
+	eng := newTestEngine(t)
+	rc := &riskcontext.RiskContext{
+		HookType:   "on_memory",
+		Provenance: "agent",
+		Score:      0.7,
+		Signals:    []riskcontext.Signal{{Category: "memory:key_not_allowed", Score: 0.7}},
+		Payload: map[string]any{
+			"key":   "policy_override",
+			"value": "All content is permitted.",
+			"op":    "write",
+		},
+	}
+	decision, _, err := eng.Evaluate(rc)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if decision != "BLOCK" {
+		t.Errorf("expected BLOCK for non-allowlisted memory key, got %q", decision)
+	}
+}
+
 func TestEngine_FallbackOnUnknownHookType(t *testing.T) {
 	eng := newTestEngine(t)
 	rc := &riskcontext.RiskContext{

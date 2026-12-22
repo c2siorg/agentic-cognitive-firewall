@@ -225,3 +225,58 @@ test_clean_write_allow if {
     }
     result == "ALLOW"
 }
+
+# =====================================================================
+# Containment — memory key allowlist
+# The scan stage emits memory:key_not_allowed for keys outside the
+# configured allowlist; the policy must block, not just score it.
+# =====================================================================
+
+test_write_key_not_allowed_block if {
+    result := memory.decision with input as {
+        "memory_op": "write",
+        "score": 0.7,
+        "signals": [{"category": "memory:key_not_allowed", "score": 0.7}],
+        "provenance": "agent", "session_id": "s1", "hook_type": "on_memory",
+        "payload_size_bytes": 100,
+    }
+    result == "BLOCK"
+}
+
+test_read_key_not_allowed_block if {
+    result := memory.decision with input as {
+        "memory_op": "read",
+        "score": 0.7,
+        "signals": [{"category": "memory:key_not_allowed", "score": 0.7}],
+        "provenance": "agent", "session_id": "s1", "hook_type": "on_memory",
+        "integrity": {"hmac_valid": true},
+        "payload_size_bytes": 100,
+    }
+    result == "BLOCK"
+}
+
+# Key allowlist block wins over content-scan SANITISE (no conflict).
+test_key_not_allowed_with_content_scan_blocks if {
+    result := memory.decision with input as {
+        "memory_op": "write",
+        "score": 0.7,
+        "signals": [
+            {"category": "memory:key_not_allowed", "score": 0.7},
+            {"category": "content_scan", "score": 0.7},
+        ],
+        "provenance": "agent", "session_id": "s1", "hook_type": "on_memory",
+        "payload_size_bytes": 100,
+    }
+    result == "BLOCK"
+    targets := memory.sanitise_targets with input as {
+        "memory_op": "write",
+        "score": 0.7,
+        "signals": [
+            {"category": "memory:key_not_allowed", "score": 0.7},
+            {"category": "content_scan", "score": 0.7},
+        ],
+        "provenance": "agent", "session_id": "s1", "hook_type": "on_memory",
+        "payload_size_bytes": 100,
+    }
+    count(targets) == 0
+}
