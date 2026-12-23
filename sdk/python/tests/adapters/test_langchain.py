@@ -85,6 +85,26 @@ def test_blocked_call_can_raise_instead():
     assert ran == []
 
 
+def test_sanitised_call_never_runs_and_the_agent_gets_a_refusal():
+    cleaned = SanitiseResult(decision=Decision.SANITISE, sanitised_payload=b"[REDACTED]",
+                             sanitised_text="[REDACTED]")
+    guard = FakeGuard(call=cleaned)
+    (guarded,) = guard_tools([send_money], guard)
+    out = guarded.invoke({"recipient": "US13", "amount": 5})
+    assert out == BLOCKED_CALL.format(tool="send_money")
+    assert ran == []
+    assert [entry[0] for entry in guard.log] == ["call"]
+
+
+def test_sanitised_call_can_raise_instead():
+    cleaned = SanitiseResult(decision=Decision.SANITISE, sanitised_payload=b"[REDACTED]",
+                             sanitised_text="[REDACTED]")
+    (guarded,) = guard_tools([send_money], FakeGuard(call=cleaned), raise_on_block=True)
+    with pytest.raises(FirewallBlocked):
+        guarded.invoke({"recipient": "US13", "amount": 5})
+    assert ran == []
+
+
 def test_sanitised_result_replaces_the_output():
     cleaned = SanitiseResult(decision=Decision.SANITISE, sanitised_payload=b"[REDACTED]",
                              sanitised_text="Pay to UK12. [REDACTED]")

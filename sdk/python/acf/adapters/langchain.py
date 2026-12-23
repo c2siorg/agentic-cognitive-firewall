@@ -4,8 +4,9 @@ LangChain adapter: guard an agent's tools with ACF.
 ``guard_tools`` wraps LangChain tools so every call and every result goes
 through the firewall:
 
-- before a tool runs, ``on_tool_call`` decides whether it may; a blocked call
-  never runs, and the agent receives a refusal it can read and recover from;
+- before a tool runs, ``on_tool_call`` decides whether it may; a blocked or
+  sanitised call never runs, and the agent receives a refusal it can read
+  and recover from;
 - after it runs, ``on_tool_result`` screens the output before the agent reads
   it, so a sanitised result reaches the agent in place of the original.
 
@@ -56,7 +57,7 @@ def guard_tools(tools: Iterable[Any], guard: Any, *, raise_on_block: bool = Fals
         guard: A ``Firewall`` or a ``Session``. A session also enforces its
             task scope and the provenance of argument values.
         raise_on_block: Raise ``FirewallBlocked`` instead of returning a
-            refusal to the agent when a call is blocked.
+            refusal to the agent when a call is blocked or sanitised.
 
     Returns:
         The wrapped tools, in the same order.
@@ -97,8 +98,15 @@ def _guarded_tool_class(BaseTool):
             )
 
         def _before(self, arguments: dict) -> str | None:
-            """None if the call may run, otherwise the refusal for the agent."""
-            if self.guard.on_tool_call(self.name, arguments) == Decision.BLOCK:
+            """None if the call may run, otherwise the refusal for the agent.
+
+            A SANITISE verdict refuses too: the sanitised payload is wrapped
+            text, not structured arguments that could be substituted, so
+            running the tool with the original arguments would turn the
+            containment band into ALLOW.
+            """
+            verdict = self.guard.on_tool_call(self.name, arguments)
+            if verdict == Decision.BLOCK or isinstance(verdict, SanitiseResult):
                 if self.raise_on_block:
                     raise FirewallBlocked(f"ACF blocked {self.name}", hook="on_tool_call")
                 return BLOCKED_CALL.format(tool=self.name)

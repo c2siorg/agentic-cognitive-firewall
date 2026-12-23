@@ -143,6 +143,23 @@ test("guardTool never runs a blocked call and screens the result of an allowed o
   }
 });
 
+test("guardTool never runs a sanitised call", async () => {
+  const sidecar = await fakeSidecar((ctx) =>
+    ctx.hook_type === "on_tool_call" ? [1, "[REDACTED]"] : [0]);
+  const fw = new Firewall({ socketPath: sidecar.where, hmacKey: KEY });
+  const ran = [];
+  const sendMoney = guardTool(fw, "send_money", async (args) => { ran.push(args); return "Sent."; });
+  const throwing = guardTool(fw, "send_money", async (args) => { ran.push(args); return "Sent."; },
+    { throwOnBlock: true });
+  try {
+    assert.equal(await sendMoney({ recipient: "US13", amount: 1 }), BLOCKED_CALL("send_money"));
+    await assert.rejects(throwing({ recipient: "US13", amount: 1 }), FirewallBlocked);
+    assert.deepEqual(ran, []);
+  } finally {
+    await sidecar.close();
+  }
+});
+
 test("firewallNode throws on BLOCK and writes back a sanitised value", async () => {
   const sidecar = await fakeSidecar((ctx) => (ctx.payload === "attack" ? [2] : ctx.payload === "messy" ? [1, "clean"] : [0]));
   const fw = new Firewall({ socketPath: sidecar.where, hmacKey: KEY });
