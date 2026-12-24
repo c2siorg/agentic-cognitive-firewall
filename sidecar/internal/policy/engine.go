@@ -11,8 +11,11 @@ package policy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -151,44 +154,88 @@ func (e *Engine) reload() error {
 }
 
 // watchLoop polls the policy directory every 5 seconds and reloads on change.
-// Uses modification-time comparison — no fsnotify dependency (Windows safe).
+// Change detection fingerprints file contents — no fsnotify dependency
+// (Windows safe), and unlike a newest-mtime comparison it also sees deletions
+// and edits deployed with preserved or backdated timestamps.
 func (e *Engine) watchLoop() {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
-	lastMod := e.latestMod()
+	loaded, err := e.fingerprint()
+	if err != nil {
+		// The initial load already succeeded, so this is a transient read
+		// failure; an empty fingerprint makes the first poll retry the load.
+		log.Printf("policy.Engine: cannot fingerprint %s: %v", e.policyDir, err)
+	}
 
 	for {
 		select {
 		case <-e.stopCh:
 			return
 		case <-ticker.C:
-			if mod := e.latestMod(); mod.After(lastMod) {
-				lastMod = mod
-				if err := e.reload(); err != nil {
-					log.Printf("policy.Engine: hot-reload failed: %v (keeping previous policies)", err)
-				} else {
-					log.Printf("policy.Engine: policies reloaded from %s", e.policyDir)
-				}
-			}
+			loaded = e.pollOnce(loaded)
 		}
 	}
 }
 
-// latestMod returns the most recent modification time of any file in policyDir.
-func (e *Engine) latestMod() time.Time {
-	var latest time.Time
-	_ = filepath.WalkDir(e.policyDir, func(_ string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+// pollOnce reloads when the policy directory's fingerprint differs from
+// loaded, the fingerprint of the last successfully loaded state, and returns
+// the fingerprint to compare against next time. It advances only after a
+// successful reload, so a failed reload is retried on the next poll instead
+// of being recorded as seen.
+func (e *Engine) pollOnce(loaded string) string {
+	current, err := e.fingerprint()
+	if err != nil {
+		log.Printf("policy.Engine: cannot fingerprint %s: %v (keeping previous policies)", e.policyDir, err)
+		return loaded
+	}
+	if current == loaded {
+		return loaded
+	}
+	if err := e.reload(); err != nil {
+		log.Printf("policy.Engine: hot-reload failed: %v (keeping previous policies)", err)
+		return loaded
+	}
+	log.Printf("policy.Engine: policies reloaded from %s", e.policyDir)
+	return current
+}
+
+// fingerprint hashes the relative path and contents of every file in
+// policyDir. The tree is small (the shipped policies are ~17 files), so
+// hashing it on each poll is cheap.
+func (e *Engine) fingerprint() (string, error) {
+	h := sha256.New()
+	err := filepath.WalkDir(e.policyDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
 			return nil
 		}
-		info, err := d.Info()
-		if err == nil && info.ModTime().After(latest) {
-			latest = info.ModTime()
+		rel, err := filepath.Rel(e.policyDir, path)
+		if err != nil {
+			return err
 		}
+		fmt.Fprintf(h, "%s\x00", filepath.ToSlash(rel))
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(h, f)
+		closeErr := f.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		h.Write([]byte{0})
 		return nil
 	})
-	return latest
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // loadPolicyData reads policy_config.yaml, builds an OPA in-memory store with
