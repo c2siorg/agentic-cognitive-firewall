@@ -82,7 +82,8 @@ The client is not trusted for anything that sets trust:
 `TestClientFieldForgeryProbe` and `TestProvenanceForgeryProbe` (integration) guard this. Keep it that way.
 
 ## State store and sessions
-- Interface `sidecar/internal/state/store.go` (`Get`/`Update` on `*Session`); `noop.go` (stateless), `ttl_store.go` (idle TTL, session cap, LRU eviction) — wired in `main.go`.
+- Interface `sidecar/internal/state/store.go` (`Get`/`Read`/`Update` on `*Session`); `noop.go` (stateless), `ttl_store.go` (idle TTL, session cap, LRU eviction) — wired in `main.go`.
+- One lock covers every session: the session stage extracts values before taking it and reads in place with `Read`, never with a full `Get` copy. Keep work under the lock proportional to the request's arguments, not to the session or the content.
 - A session holds request counters, the declared `TaskScope`, and taint sets (untrusted values with sources, trusted values) with caps; overflow fails closed.
 - Policies see `input.state`: `{requests, blocked, task?, taint?}`.
 - Details: `docs/application-policy-layer.md`.
