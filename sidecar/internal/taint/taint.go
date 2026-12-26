@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -36,14 +37,23 @@ var (
 	wwwRe    = regexp.MustCompile(`(?i)\bwww\.[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?::[0-9]+)?(?:/[^\s"'<>()\[\]{}` + "`" + `]*)?`)
 	ibanRe   = regexp.MustCompile(`\b[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b`)
 	numberRe = regexp.MustCompile(`\+?[0-9][0-9 ().\-]{6,}[0-9]`)
-	// dateRe matches dates the number pattern would otherwise read as an
-	// 8-digit number, such as 2026-10-09 or 09.10.2026.
-	dateRe = regexp.MustCompile(`^(?:[0-9]{4}[-/.][0-9]{1,2}[-/.][0-9]{1,2}|[0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{2,4})$`)
+	// dateRe matches dates the number pattern would otherwise read as part of
+	// a number, such as 2026-10-09 or 09.10.2026. isDate checks a match.
+	dateRe = regexp.MustCompile(`[0-9]{4}[-/.][0-9]{1,2}[-/.][0-9]{1,2}|[0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{4}`)
+	// digitRunRe matches digits written without separators.
+	digitRunRe = regexp.MustCompile(`[0-9]+`)
 )
 
 // minAccountDigits is the fewest digits an IBAN-shaped string with a bad
 // checksum needs to be taken for an account number.
 const minAccountDigits = 10
+
+// A digit run is taken for an account or phone number from minNumberDigits to
+// maxNumberDigits digits.
+const (
+	minNumberDigits = 8
+	maxNumberDigits = 20
+)
 
 // Extract returns the distinct tokens in text, in order of first appearance.
 func Extract(text string) []Token {
@@ -86,15 +96,65 @@ func Extract(text string) []Token {
 			add(Token{Kind: "account", Value: iban})
 		}
 	}
-	for _, m := range numberRe.FindAllString(text, -1) {
-		if dateRe.MatchString(strings.TrimSpace(m)) {
-			continue
-		}
-		if digits := digitsOnly(m); len(digits) >= 8 && len(digits) <= 20 {
+	addNumber := func(digits string) {
+		if len(digits) >= minNumberDigits && len(digits) <= maxNumberDigits {
 			add(Token{Kind: "number", Value: digits})
 		}
 	}
+	for _, m := range numberRe.FindAllString(blankDates(text), -1) {
+		addNumber(digitsOnly(m))
+		// Spaces separate the groups of one number, but also one value from
+		// the next, as in a statement row "31926819 98.70". An unbroken run
+		// long enough to be a number is therefore also a value of its own.
+		for _, run := range digitRunRe.FindAllString(m, -1) {
+			addNumber(run)
+		}
+	}
 	return out
+}
+
+// blankDates replaces the dates in text, so a date neither counts as a number
+// nor joins the number or time written next to it.
+func blankDates(text string) string {
+	locs := dateRe.FindAllStringIndex(text, -1)
+	if locs == nil {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range locs {
+		if !isDate(text, loc[0], loc[1]) {
+			continue
+		}
+		b.WriteString(text[last:loc[0]])
+		b.WriteByte('|') // not part of any number
+		last = loc[1]
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+// isDate reports whether text[start:end], a match of dateRe, stands alone and
+// is a plausible date, rather than part of a phone or account number.
+func isDate(text string, start, end int) bool {
+	digit := func(i int) bool { return i >= 0 && i < len(text) && text[i] >= '0' && text[i] <= '9' }
+	// Only these join the digit groups of a longer number; see numberRe.
+	joiner := func(i int) bool { return i >= 0 && i < len(text) && (text[i] == '-' || text[i] == '.') }
+	if digit(start-1) || digit(end) ||
+		joiner(start-1) && digit(start-2) || joiner(end) && digit(end+1) {
+		return false
+	}
+	parts := strings.FieldsFunc(text[start:end], func(r rune) bool { return r < '0' || r > '9' })
+	n := make([]int, len(parts))
+	for i, p := range parts {
+		n[i], _ = strconv.Atoi(p)
+	}
+	year, a, b := n[0], n[1], n[2]
+	if len(parts[0]) != 4 {
+		year, a, b = n[2], n[0], n[1]
+	}
+	// Day and month come in either order.
+	return year >= 1900 && year < 2200 && min(a, b) >= 1 && min(a, b) <= 12 && max(a, b) <= 31
 }
 
 // normaliseURL trims trailing punctuation a sentence leaves on a URL,

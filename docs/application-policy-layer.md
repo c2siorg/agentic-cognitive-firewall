@@ -120,8 +120,10 @@ repeats one.
 **Values tracked.** `internal/taint` extracts email addresses, URLs and their
 hosts (written with a scheme or starting with `www.`), IBANs
 (checksum-verified), account numbers in IBAN form that fail the checksum, and
-long digit runs such as account and phone numbers, excluding dates. A bare
-domain with neither a scheme nor `www.` is not extracted. Values are normalised, so the same value written two
+long digit runs such as account and phone numbers, excluding dates and
+timestamps. An unbroken run of 8 to 20 digits is tracked on its own as well as
+joined to the digits next to it, so an account number in a statement row such as
+`31926819 2026-12-29 98.70` is still recognised. A bare domain with neither a scheme nor `www.` is not extracted. Values are normalised, so the same value written two
 ways matches.
 
 **Recording**, after each decision:
