@@ -48,31 +48,38 @@ func (s *SessionStage) Run(rc *riskcontext.RiskContext) (hardBlock bool) {
 		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "validate:invalid_session_id"})
 		return true
 	}
-	if sess := s.store.Get(rc.SessionID); sess != nil {
+	// The store's lock is shared by every session, so the call's values are
+	// extracted before it is taken and only looked up under it.
+	var args []argTokens
+	if rc.HookType == "on_tool_call" {
+		args = argumentTokens(rc.Payload)
+	}
+	var tainted bool
+	s.store.Read(rc.SessionID, func(sess *state.Session) {
 		view := sess.View()
-		if rc.HookType == "on_tool_call" {
-			if findings := taintFindings(rc.Payload, sess); len(findings) > 0 {
-				// Policy decides from the findings; the signal is for the
-				// decision log and per-hook attribution.
-				view["taint"] = findings
-				rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "taint:untrusted_argument"})
-			}
+		if findings := taintFindings(args, sess); len(findings) > 0 {
+			// Policy decides from the findings; the signal is for the
+			// decision log and per-hook attribution.
+			view["taint"] = findings
+			tainted = true
 		}
 		rc.State = view
+	})
+	if tainted {
+		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "taint:untrusted_argument"})
 	}
 	return false
 }
 
-// taintFindings lists the values in a tool call's arguments that the session
-// read in untrusted content and nobody vouched for. Each finding names the
-// argument, the value and every source it was read from. Once the session has
-// stopped tracking new values (TaintOverflow), an argument value it does not
-// know is reported with an "overflow" source, so policy fails closed rather
-// than trusting a value it can no longer vouch for.
-func taintFindings(payload any, sess *state.Session) []any {
-	if len(sess.Untrusted) == 0 && !sess.TaintOverflow {
-		return nil
-	}
+// argTokens holds the values extracted from one tool-call argument.
+type argTokens struct {
+	param  string
+	tokens []taint.Token
+}
+
+// argumentTokens extracts the values in a tool call's arguments, in argument
+// name order. It needs no session state.
+func argumentTokens(payload any) []argTokens {
 	m, _ := payload.(map[string]any)
 	params, _ := m["params"].(map[string]any)
 	names := make([]string, 0, len(params))
@@ -81,9 +88,29 @@ func taintFindings(payload any, sess *state.Session) []any {
 	}
 	sort.Strings(names)
 
-	var findings []any
+	var out []argTokens
 	for _, name := range names {
-		for _, tok := range taint.Extract(flattenValue(params[name])) {
+		if toks := taint.Extract(flattenValue(params[name])); len(toks) > 0 {
+			out = append(out, argTokens{param: name, tokens: toks})
+		}
+	}
+	return out
+}
+
+// taintFindings lists the argument values that the session read in untrusted
+// content and nobody vouched for. Each finding names the argument, the value
+// and every source it was read from. Once the session has stopped tracking new
+// values (TaintOverflow), an argument value it does not know is reported with
+// an "overflow" source, so policy fails closed rather than trusting a value it
+// can no longer vouch for. It runs under the store's lock and copies what it
+// returns, so the findings share nothing with the session.
+func taintFindings(args []argTokens, sess *state.Session) []any {
+	if len(sess.Untrusted) == 0 && !sess.TaintOverflow {
+		return nil
+	}
+	var findings []any
+	for _, arg := range args {
+		for _, tok := range arg.tokens {
 			key := tok.Key()
 			if sess.Trusted[key] {
 				continue
@@ -100,7 +127,7 @@ func taintFindings(payload any, sess *state.Session) []any {
 				sources[i] = map[string]any{"hook": src.Hook, "tool": src.Tool}
 			}
 			findings = append(findings, map[string]any{
-				"param":   name,
+				"param":   arg.param,
 				"kind":    tok.Kind,
 				"value":   tok.Value,
 				"sources": sources,
@@ -127,18 +154,27 @@ func (s *SessionStage) checkTask(rc *riskcontext.RiskContext) (hardBlock bool) {
 		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "task:invalid_scope"})
 		return true
 	}
-	if sess := s.store.Get(rc.SessionID); sess != nil {
+	var delegated, declared bool
+	s.store.Read(rc.SessionID, func(sess *state.Session) {
 		if sess.Parent != "" {
-			// A delegated session's scope comes from its parent's
-			// on_subagent, so it cannot be declared or widened here.
-			rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "task:delegated_session"})
-			return true
+			delegated = true
+			return
 		}
 		if sess.Task != nil {
-			rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "task:already_declared"})
-			return true
+			declared = true
+			return
 		}
 		rc.State = sess.View()
+	})
+	if delegated {
+		// A delegated session's scope comes from its parent's on_subagent, so
+		// it cannot be declared or widened here.
+		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "task:delegated_session"})
+		return true
+	}
+	if declared {
+		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "task:already_declared"})
+		return true
 	}
 	return false
 }
@@ -162,23 +198,26 @@ func (s *SessionStage) checkSubagent(rc *riskcontext.RiskContext) (hardBlock boo
 		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "subagent:invalid_payload"})
 		return true
 	}
-	parent := s.store.Get(rc.SessionID)
-	var parentTask *state.TaskScope
-	if parent != nil {
-		parentTask = parent.Task
+	var view map[string]any
+	var scopeErr error
+	if !s.store.Read(rc.SessionID, func(parent *state.Session) {
+		_, scopeErr = state.ChildScope(parent.Task, d)
+		view = parent.View()
+	}) {
+		_, scopeErr = state.ChildScope(nil, d)
 	}
-	if _, err := state.ChildScope(parentTask, d); err != nil {
+	if scopeErr != nil {
 		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "subagent:invalid_payload"})
 		return true
 	}
-	if s.store.Get(d.ChildSessionID) != nil {
+	if s.store.Read(d.ChildSessionID, func(*state.Session) {}) {
 		// Delegating into an existing session would mix the parent's taint
 		// into someone else's state, or reset a child that already ran.
 		rc.Signals = append(rc.Signals, riskcontext.Signal{Category: "subagent:session_exists"})
 		return true
 	}
-	if parent != nil {
-		rc.State = parent.View()
+	if view != nil {
+		rc.State = view
 	}
 	return false
 }
@@ -187,9 +226,17 @@ func (s *SessionStage) checkSubagent(rc *riskcontext.RiskContext) (hardBlock boo
 // request that reached policy evaluation. An allowed on_task stores the scope;
 // if two declarations race, the first to be recorded wins. An allowed
 // on_subagent also creates the child session.
+//
+// What to record is worked out before the store's lock is taken: extracting
+// the values in a large tool result takes far longer than storing them, and
+// the lock is shared by every session.
 func (s *SessionStage) Record(rc *riskcontext.RiskContext, d byte) {
 	if rc.SessionID == "" || !sessionIDPattern.MatchString(rc.SessionID) {
 		return
+	}
+	var rec record
+	if d != decision.Block {
+		rec = newRecord(rc, d)
 	}
 	s.store.Update(rc.SessionID, func(sess *state.Session) {
 		sess.Requests++
@@ -199,48 +246,7 @@ func (s *SessionStage) Record(rc *riskcontext.RiskContext, d byte) {
 			sess.Blocked++
 			return
 		}
-		switch rc.HookType {
-		case "on_task":
-			if d == decision.Allow && sess.Task == nil {
-				if scope, err := state.ParseTaskScope(rc.Payload); err == nil {
-					sess.Task = scope
-					for _, v := range scope.TrustedValues {
-						for _, tok := range taint.Extract(v) {
-							sess.AddTrusted(tok.Key())
-						}
-					}
-				}
-			}
-		case "on_prompt":
-			text, ok := rc.Payload.(string)
-			if !ok {
-				break
-			}
-			if sess.Parent != "" {
-				// In a delegated session the prompt was written by the
-				// delegating agent, not typed by a user, so it vouches for
-				// nothing. Its values are untrusted unless the parent
-				// vouched for them (inherited into Trusted).
-				src := state.TaintSource{Hook: "on_prompt"}
-				for _, tok := range taint.Extract(text) {
-					sess.AddUntrusted(tok.Key(), src)
-				}
-				break
-			}
-			// The user's own request: values in it are the user's to direct.
-			for _, tok := range taint.Extract(text) {
-				sess.AddTrusted(tok.Key())
-			}
-		case "on_context", "on_tool_result":
-			// Content the agent is about to read. A SANITISE is recorded too:
-			// the sanitised text may keep values, and over-tainting can only
-			// block more, never less.
-			text, tool := untrustedText(rc)
-			src := state.TaintSource{Hook: rc.HookType, Tool: tool}
-			for _, tok := range taint.Extract(text) {
-				sess.AddUntrusted(tok.Key(), src)
-			}
-		}
+		rec.apply(sess)
 	})
 	if rc.HookType == "on_subagent" && d == decision.Allow {
 		s.delegate(rc)
@@ -266,16 +272,99 @@ func (s *SessionStage) delegate(rc *riskcontext.RiskContext) {
 	if err != nil {
 		return
 	}
-	tokens := taint.Extract(d.Task)
-	keys := make([]string, len(tokens))
-	for i, tok := range tokens {
-		keys[i] = tok.Key()
-	}
+	keys := tokenKeys(d.Task)
 	s.store.Update(d.ChildSessionID, func(child *state.Session) {
 		if child.Fresh() {
 			child.Inherit(parent, scope, keys)
 		}
 	})
+}
+
+// record is what one request that was not blocked adds to its session.
+type record struct {
+	// scope is an allowed on_task's declaration; trusted then holds its
+	// trusted_values.
+	scope *state.TaskScope
+	// trusted holds the token keys of values the user or developer vouches for.
+	trusted []string
+	// prompt holds the token keys of an on_prompt text. Whether they are
+	// trusted depends on the session, so apply decides.
+	prompt []string
+	// untrusted holds the token keys of values read in untrusted content, and
+	// source says where they were read.
+	untrusted []string
+	source    state.TaintSource
+}
+
+func newRecord(rc *riskcontext.RiskContext, d byte) record {
+	var r record
+	switch rc.HookType {
+	case "on_task":
+		if d != decision.Allow {
+			return r
+		}
+		scope, err := state.ParseTaskScope(rc.Payload)
+		if err != nil {
+			return r
+		}
+		r.scope = scope
+		for _, v := range scope.TrustedValues {
+			r.trusted = append(r.trusted, tokenKeys(v)...)
+		}
+	case "on_prompt":
+		if text, ok := rc.Payload.(string); ok {
+			r.prompt = tokenKeys(text)
+		}
+	case "on_context", "on_tool_result":
+		// Content the agent is about to read. A SANITISE is recorded too:
+		// the sanitised text may keep values, and over-tainting can only
+		// block more, never less.
+		text, tool := untrustedText(rc)
+		r.untrusted = tokenKeys(text)
+		r.source = state.TaintSource{Hook: rc.HookType, Tool: tool}
+	}
+	return r
+}
+
+// apply adds the record to the session. It runs under the store's lock.
+func (r record) apply(sess *state.Session) {
+	if r.scope != nil {
+		if sess.Task != nil {
+			return
+		}
+		sess.Task = r.scope
+	}
+	for _, key := range r.trusted {
+		sess.AddTrusted(key)
+	}
+	for _, key := range r.prompt {
+		if sess.Parent != "" {
+			// In a delegated session the prompt was written by the
+			// delegating agent, not typed by a user, so it vouches for
+			// nothing. Its values are untrusted unless the parent vouched
+			// for them (inherited into Trusted).
+			sess.AddUntrusted(key, state.TaintSource{Hook: "on_prompt"})
+			continue
+		}
+		// The user's own request: values in it are the user's to direct.
+		sess.AddTrusted(key)
+	}
+	for _, key := range r.untrusted {
+		sess.AddUntrusted(key, r.source)
+	}
+}
+
+// tokenKeys returns the keys of the values extracted from text.
+func tokenKeys(text string) []string {
+	toks := taint.Extract(text)
+	if len(toks) == 0 {
+		return nil
+	}
+	keys := make([]string, len(toks))
+	for i, tok := range toks {
+		keys[i] = tok.Key()
+	}
+	return keys
 }
 
 // untrustedText returns the content of an on_context or on_tool_result
