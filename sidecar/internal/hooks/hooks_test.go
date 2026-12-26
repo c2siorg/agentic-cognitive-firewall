@@ -14,6 +14,7 @@ func TestBuiltinHooksAreRegistered(t *testing.T) {
 		"on_tool_call":   {"acf.policy.tool", "agent"},
 		"on_memory":      {"acf.policy.memory", "agent"},
 		"on_task":        {"acf.policy.task", "developer"},
+		"on_confirm":     {"acf.policy.confirm", "developer"},
 		"on_tool_result": {"acf.policy.tool_result", "tool_output"},
 	}
 	for name, w := range want {
@@ -28,6 +29,16 @@ func TestBuiltinHooksAreRegistered(t *testing.T) {
 	}
 	if _, ok := Lookup("on_unknown"); ok {
 		t.Error("an unregistered hook was found")
+	}
+}
+
+// TestOnlyToolCallIsConfirmable pins which hooks allow a mid-session
+// confirmation: a block on any other hook must stay hard.
+func TestOnlyToolCallIsConfirmable(t *testing.T) {
+	for _, h := range All() {
+		if want := h.Name == "on_tool_call"; h.Confirmable != want {
+			t.Errorf("%s: Confirmable = %v, want %v", h.Name, h.Confirmable, want)
+		}
 	}
 }
 
