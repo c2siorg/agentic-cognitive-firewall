@@ -54,7 +54,8 @@ type payloadCase struct {
 	Signals []map[string]any `json:"signals,omitempty"`
 	State   map[string]any   `json:"state,omitempty"`
 	// SessionID is empty for corpus cases; the session flow tests set it.
-	SessionID string `json:"session_id,omitempty"`
+	SessionID     string `json:"session_id,omitempty"`
+	SessionHandle string `json:"-"`
 }
 
 // isGap reports whether this case is a gap probe: one carrying a Desired verdict
@@ -147,7 +148,11 @@ func waitForSocket(path string, timeout time.Duration) bool {
 // send fires one payload at the sidecar and returns the decision name.
 func send(t *testing.T, pc payloadCase) string {
 	t.Helper()
+	return decisionName(sendFrame(t, pc, transport.VersionByte).Decision)
+}
 
+func sendFrame(t *testing.T, pc payloadCase, version byte) *transport.ResponseFrame {
+	t.Helper()
 	signals := []map[string]any{}
 	if pc.Signals != nil {
 		signals = pc.Signals
@@ -156,7 +161,7 @@ func send(t *testing.T, pc payloadCase) string {
 	if pc.State != nil {
 		state = pc.State
 	}
-	body, err := json.Marshal(map[string]any{
+	envelope := map[string]any{
 		"score":      0.0,
 		"signals":    signals,
 		"provenance": pc.Provenance,
@@ -164,12 +169,16 @@ func send(t *testing.T, pc payloadCase) string {
 		"hook_type":  pc.HookType,
 		"payload":    pc.Payload,
 		"state":      state,
-	})
+	}
+	if pc.SessionHandle != "" {
+		envelope["session_handle"] = pc.SessionHandle
+	}
+	body, err := json.Marshal(envelope)
 	if err != nil {
 		t.Fatalf("marshal payload: %v", err)
 	}
 
-	frame, err := transport.EncodeRequest(body, signer)
+	frame, err := transport.EncodeRequestVersion(body, signer, version)
 	if err != nil {
 		t.Fatalf("encode request: %v", err)
 	}
@@ -189,7 +198,7 @@ func send(t *testing.T, pc payloadCase) string {
 	if err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	return decisionName(resp.Decision)
+	return resp
 }
 
 func decisionName(b byte) string {

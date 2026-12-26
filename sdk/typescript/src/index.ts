@@ -14,6 +14,7 @@ export {
   FirewallError,
   FirewallConnectionError,
   FirewallBlocked,
+  SessionStateError,
   FrameError,
   type ChunkResult,
   type HookResult,

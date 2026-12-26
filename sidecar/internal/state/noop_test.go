@@ -22,3 +22,14 @@ func TestNoopStore_UpdateIsANoOp(t *testing.T) {
 		t.Error("NoopStore is stateless — Get after Update should still return nil")
 	}
 }
+
+func TestNoopStore_ReadFindsNoSession(t *testing.T) {
+	store := &NoopStore{}
+	called := false
+	if store.Read("session-1", func(*Session) { called = true }) {
+		t.Error("NoopStore.Read should report no session")
+	}
+	if called {
+		t.Error("NoopStore.Read should not run the read function")
+	}
+}

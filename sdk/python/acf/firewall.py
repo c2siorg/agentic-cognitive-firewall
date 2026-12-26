@@ -22,13 +22,16 @@ import binascii
 import json
 import logging
 import os
+import re
 from typing import TYPE_CHECKING, Any
 
+from .frame import FrameError, MANAGED_SESSION_VERSION
 from .models import (
     ChunkResult,
     Decision,
     FirewallError,
     SanitiseResult,
+    SessionStateError,
 )
 from .transport import Transport, DEFAULT_SOCKET_PATH
 
@@ -260,15 +263,18 @@ class Firewall:
 
     # ── hook implementations, shared with Session ────────────────────────────
 
-    def _on_tool_result(self, tool: str, result: Any, *, session_id: str) -> Decision | SanitiseResult:
+    def _on_tool_result(
+        self, tool: str, result: Any, *, session_id: str, session_handle: str = ""
+    ) -> Decision | SanitiseResult:
         text = result if isinstance(result, str) else json.dumps(result, separators=(",", ":"), default=str)
         payload = self._build_payload(
             "on_tool_result",
             {"tool": tool, "result": text},
             provenance="tool_output",
             session_id=session_id,
+            session_handle=session_handle,
         )
-        decision = self._send(payload)
+        decision = self._send(payload, managed=bool(session_handle))
         if isinstance(decision, SanitiseResult) and decision.sanitised_text:
             # The sidecar wraps a sanitised object payload as {"sanitised": text}.
             try:
@@ -279,19 +285,41 @@ class Firewall:
                 decision.sanitised_text = wrapped["sanitised"]
         return decision
 
-    def _on_task(self, scope: dict[str, Any], *, session_id: str) -> Decision | SanitiseResult:
-        payload = self._build_payload("on_task", scope, provenance="developer", session_id=session_id)
-        return self._send(payload)
+    def _open_session(self, scope: dict[str, Any], *, session_id: str, session_handle: str = "") -> str:
+        payload = self._build_payload("on_session_start", scope, provenance="developer", session_id=session_id)
+        try:
+            response = self._transport.send(payload, version=MANAGED_SESSION_VERSION)
+        except FrameError as exc:
+            raise FirewallError("the sidecar did not acknowledge managed session registration") from exc
+        if Decision.from_byte(response["decision"]) is not Decision.ALLOW:
+            raise FirewallError("the sidecar rejected the task scope or session registration")
+        try:
+            ack = json.loads(response["sanitised_payload"])
+        except ValueError as exc:
+            raise FirewallError("the sidecar did not acknowledge managed session registration") from exc
+        if isinstance(ack, dict) and ack.get("session_protocol") == 1:
+            handle = ack.get("session_handle")
+            if isinstance(handle, str) and re.fullmatch(r"[0-9a-f]{32}", handle):
+                return handle
+        raise FirewallError("the sidecar did not acknowledge managed session registration")
 
-    def _on_prompt(self, text: str, *, session_id: str) -> Decision | SanitiseResult:
-        payload = self._build_payload("on_prompt", text, provenance="user", session_id=session_id)
-        return self._send(payload)
+    def _on_prompt(
+        self, text: str, *, session_id: str, session_handle: str = ""
+    ) -> Decision | SanitiseResult:
+        payload = self._build_payload(
+            "on_prompt", text, provenance="user", session_id=session_id, session_handle=session_handle
+        )
+        return self._send(payload, managed=bool(session_handle))
 
-    def _on_context(self, chunks: list[str], *, session_id: str) -> list[ChunkResult]:
+    def _on_context(
+        self, chunks: list[str], *, session_id: str, session_handle: str = ""
+    ) -> list[ChunkResult]:
         results = []
         for chunk in chunks:
-            payload  = self._build_payload("on_context", chunk, provenance="rag", session_id=session_id)
-            decision = self._send(payload)
+            payload = self._build_payload(
+                "on_context", chunk, provenance="rag", session_id=session_id, session_handle=session_handle
+            )
+            decision = self._send(payload, managed=bool(session_handle))
             if isinstance(decision, SanitiseResult):
                 results.append(ChunkResult(
                     original=chunk,
@@ -307,26 +335,28 @@ class Firewall:
         return results
 
     def _on_tool_call(
-        self, name: str, params: dict[str, Any], *, session_id: str
+        self, name: str, params: dict[str, Any], *, session_id: str, session_handle: str = ""
     ) -> Decision | SanitiseResult:
         payload = self._build_payload(
             "on_tool_call",
             {"name": name, "params": params},
             provenance="agent",
             session_id=session_id,
+            session_handle=session_handle,
         )
-        return self._send(payload)
+        return self._send(payload, managed=bool(session_handle))
 
     def _on_memory(
-        self, key: str, value: str, op: str, *, session_id: str
+        self, key: str, value: str, op: str, *, session_id: str, session_handle: str = ""
     ) -> Decision | SanitiseResult:
         payload = self._build_payload(
             "on_memory",
             {"key": key, "value": value, "op": op},
             provenance="agent",
             session_id=session_id,
+            session_handle=session_handle,
         )
-        return self._send(payload)
+        return self._send(payload, managed=bool(session_handle))
 
     # ── internals ────────────────────────────────────────────────────────────
 
@@ -337,6 +367,7 @@ class Firewall:
         *,
         provenance: str = "sdk",
         session_id: str = "",
+        session_handle: str = "",
     ) -> bytes:
         signals = self._run_semantic_scanner(hook_type, content)
         ctx = {
@@ -348,6 +379,8 @@ class Firewall:
             "payload":     content,
             "state":       None,
         }
+        if session_handle:
+            ctx["session_handle"] = session_handle
         return json.dumps(ctx, separators=(",", ":")).encode("utf-8")
 
     def _run_semantic_scanner(self, hook_type: str, content: Any) -> list[dict]:
@@ -415,7 +448,7 @@ class Firewall:
         on_tool_call: content is {"name", "params"} — scan params as JSON
         on_memory:    content is {"key", "value", "op"} — scan the value
         on_tool_result: content is {"tool", "result"} — scan the result
-        on_task:      content is a scope declaration — nothing to scan
+        on_session_start: content is a scope declaration — nothing to scan
         """
         if isinstance(content, str):
             return content
@@ -436,9 +469,18 @@ class Firewall:
                     return result
         return ""
 
-    def _send(self, payload: bytes) -> Decision | SanitiseResult:
-        resp     = self._transport.send(payload)
+    def _send(self, payload: bytes, *, managed: bool = False) -> Decision | SanitiseResult:
+        if managed:
+            resp = self._transport.send(payload, version=MANAGED_SESSION_VERSION)
+        else:
+            resp = self._transport.send(payload)
         decision = Decision.from_byte(resp["decision"])
+        if (
+            managed
+            and decision is Decision.BLOCK
+            and resp["sanitised_payload"] == b'{"session_error":"unavailable"}'
+        ):
+            raise SessionStateError("sidecar session state is unavailable; start a new agent run")
 
         if decision == Decision.SANITISE:
             raw  = resp["sanitised_payload"]
