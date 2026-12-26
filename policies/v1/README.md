@@ -13,6 +13,8 @@ policies/v1/
 ├── memory.rego             on_memory hook policies
 ├── tool_result.rego        on_tool_result: score thresholds, trusted_tools
 ├── task.rego               on_task: a session's scope may only narrow the global allowlist
+├── subagent.rego           on_subagent: subagent_allowlist, the child's scope may only narrow
+│                           the parent's, injection in the delegated task
 ├── *_test.rego             unit tests, one file per policy; tool_scope_test.rego and
 │                           tool_taint_test.rego cover tool.rego's session gates
 └── data/

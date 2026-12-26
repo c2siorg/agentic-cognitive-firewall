@@ -72,6 +72,11 @@ if "$PYTHON" -c "import langchain_core" 2>/dev/null; then
 else
     echo "── skipping the LangChain example: langchain-core is not installed"
 fi
+if "$PYTHON" -c "import langgraph, langchain_core" 2>/dev/null; then
+    run "$PYTHON" "$ROOT/examples/adapters/langgraph_subagents.py"
+else
+    echo "── skipping the LangGraph sub-agent example: langgraph is not installed"
+fi
 if command -v node >/dev/null && [ -f "$ROOT/sdk/typescript/dist/index.js" ]; then
     run node "$ROOT/examples/typescript/provenance.js"
 else

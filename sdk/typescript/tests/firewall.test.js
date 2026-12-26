@@ -115,6 +115,48 @@ test("a rejected scope throws instead of running unscoped", async () => {
   }
 });
 
+test("subagent delegates in the parent session and returns the child session", async () => {
+  const sidecar = await fakeSidecar(() => [0]);
+  const fw = new Firewall({ socketPath: sidecar.where, hmacKey: KEY });
+  try {
+    const parent = await fw.session({ allowedTools: ["read_file", "send_money"] }, "orch");
+    const child = await parent.subagent("payments", "Pay the bill.", { allowedTools: ["send_money"] }, "child-1");
+    await child.onToolCall("send_money", { recipient: "x" });
+    const [, delegation, call] = sidecar.received;
+    assert.deepEqual([delegation.hook_type, delegation.provenance, delegation.session_id], ["on_subagent", "agent", "orch"]);
+    assert.deepEqual(delegation.payload, {
+      agent: "payments", task: "Pay the bill.", child_session_id: "child-1",
+      scope: { allowed_tools: ["send_money"] },
+    });
+    assert.equal(call.session_id, "child-1");
+    assert.equal(child.parent, "orch");
+    assert.deepEqual(child.scope, { allowedTools: ["send_money"] });
+    assert.equal(sidecar.received.filter((c) => c.hook_type === "on_task").length, 1);
+
+    const inherits = await parent.subagent("payments", "t");
+    assert.ok(/^[0-9a-f]{32}$/.test(inherits.id));
+    assert.deepEqual(inherits.scope, parent.scope);
+    assert.equal(sidecar.received.at(-1).payload.scope, undefined);
+  } finally {
+    await sidecar.close();
+  }
+});
+
+test("a blocked delegation throws FirewallBlocked, and bad arguments fail early", async () => {
+  const sidecar = await fakeSidecar((ctx) => [ctx.hook_type === "on_subagent" ? 2 : 0]);
+  const fw = new Firewall({ socketPath: sidecar.where, hmacKey: KEY });
+  try {
+    const parent = await fw.session(undefined, "orch");
+    await assert.rejects(parent.subagent("payments", "t"), (err) => err instanceof FirewallBlocked && err.hook === "on_subagent");
+    const sent = sidecar.received.length;
+    await assert.rejects(parent.subagent("", "t"), FirewallError);
+    await assert.rejects(parent.subagent("payments", "t", undefined, "bad id!"), FirewallError);
+    assert.equal(sidecar.received.length, sent);
+  } finally {
+    await sidecar.close();
+  }
+});
+
 test("a sanitised tool result is unwrapped to its text", async () => {
   const sidecar = await fakeSidecar(() => [1, '{"sanitised":"[REDACTED]"}']);
   const fw = new Firewall({ socketPath: sidecar.where, hmacKey: KEY });

@@ -54,6 +54,9 @@ export interface TaskScope {
   toolConstraints?: Record<string, Record<string, { allowed?: unknown[]; pattern?: string; max?: number }>>;
 }
 
+/** A sub-agent's scope; see `Session.subagent`. It can only narrow the parent's, and trusts nothing new. */
+export type SubagentScope = Omit<TaskScope, "trustedValues">;
+
 /** Base class for SDK errors. */
 export class FirewallError extends Error {
   constructor(message: string) {

@@ -88,6 +88,7 @@ result.
 | `02_screen_tool_results.py` | `on_tool_result` sanitises a known attack phrase, but the signed note passes: detection alone is not enough |
 | `03_provenance.py` | Paying an account read from the bill is blocked, the attacker's and the real payee's alike; after the user confirms the payee (`trusted_values`), only that payment goes through. An account the user typed is trusted from the start |
 | `04_agent_loop.py` | Where each hook sits in an agent loop, with a scripted model that obeys any instruction it reads: without ACF the attacker is paid, with ACF nothing leaves the bank |
+| `05_subagents.py` | An orchestrator hands "pay this bill" to a payments sub-agent: in a separate session the attacker is paid; in the child session from `session.subagent()` neither account from the bill is, an account the user typed is, and the child's tools can only narrow the orchestrator's |
 
 What a developer writes, in one place:
 
@@ -109,6 +110,7 @@ with fw.session(
 | `langgraph_prompt_guard.py` | A `FirewallNode` in front of the model node stops a jailbreak before the model runs |
 | `langgraph_context_filter.py` | A `FirewallNode` sanitises retrieved documents in graph state |
 | `langchain_guarded_tools.py` | `guard_tools` wraps LangChain tools so every call and result passes through a session |
+| `langgraph_subagents.py` | A LangGraph orchestrator whose `pay_bill` tool runs a payments agent in the child session from `session.subagent()`, with `guard_tools` on each agent's tools |
 
 These need the framework installed (`pip install langgraph`, `pip install langchain-core`).
 

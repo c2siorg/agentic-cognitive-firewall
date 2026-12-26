@@ -22,6 +22,11 @@ type Session struct {
 	Untrusted     map[string][]TaintSource
 	Trusted       map[string]bool
 	TaintOverflow bool
+
+	// Parent is the ID of the session that delegated this one through
+	// on_subagent, or empty for a session an application started. See
+	// subagent.go.
+	Parent string
 }
 
 // Clone returns a copy that shares nothing mutable with s, so a caller can
@@ -53,6 +58,9 @@ func (s *Session) View() map[string]any {
 	}
 	if s.Task != nil {
 		v["task"] = s.Task.view()
+	}
+	if s.Parent != "" {
+		v["parent"] = s.Parent
 	}
 	return v
 }

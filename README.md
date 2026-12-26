@@ -83,6 +83,7 @@ dropped before the payload is parsed.
 | `on_tool_call` | Before a tool runs | Disallowed tools, dangerous parameters, and the attacker's values in a legitimate tool's arguments |
 | `on_memory` | Before a memory read or write | Memory poisoning |
 | `on_task` | When a session starts (sent for you) | Declares the session's task scope |
+| `on_subagent` | Before a task is handed to a sub-agent (`session.subagent()`) | A sub-agent that is not permitted or widens the scope; the child session keeps what the parent read as untrusted |
 
 ### Decisions
 
@@ -127,6 +128,9 @@ of the per-request checks, a session can:
   unless the user or developer vouched for the value;
 - **trust specific tools' output** — so an internal payment API's response can
   flow into a payment while the same IBAN read on a web page cannot.
+- **hand a task to a sub-agent** — `session.subagent()` gives it a child
+  session with fewer tools that still knows which values came from untrusted
+  content, so a delegated task cannot launder the attacker's account.
 
 See [docs/application-policy-layer.md](docs/application-policy-layer.md).
 
@@ -359,7 +363,8 @@ gaps against MITRE ATLAS.
 | Phase 4 | Integration test suite; OpenTelemetry observability | Test suite done; OpenTelemetry not started (a per-request timing log exists) |
 | v2 | Sessions, `on_tool_result`, task scope, argument tainting | Done |
 | v2 | TypeScript SDK with sessions and tool-result screening | Done (no semantic scanner) |
-| v2 | `on_outbound`, `on_subagent`, accumulation policies, signed memory integrity | Planned |
+| v2 | `on_subagent`: a sub-agent's session keeps its parent's scope and taint | Done |
+| v2 | `on_outbound`, accumulation policies, signed memory integrity | Planned |
 
 ---
 

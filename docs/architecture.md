@@ -35,10 +35,11 @@ Hooks self-register into a registry map. The pipeline only calls whatever is reg
 | `on_memory` | Before memory read/write | Memory poisoning — malicious values in persistent state |
 | `on_tool_result` | After a tool returns, before the agent reads it | Indirect injection through tool output, told apart by the producing tool |
 | `on_task` | A session starts | — declares the session's task scope (allowed tools, trusted values, argument constraints) |
+| `on_subagent` | Before a task is handed to a sub-agent | A sub-agent outside the allowlist or widening the scope, or an injected task; the child session inherits the parent's untrusted and trusted values |
 
 In the sidecar each hook is one entry in `sidecar/internal/hooks`, naming its
 Rego package, provenance, OPA input builder and optional payload validator.
-`on_tool_result` and `on_task` were added that way, without changing the
+`on_tool_result`, `on_task` and `on_subagent` were added that way, without changing the
 transport, the pipeline stages or the policy engine. See
 [application-policy-layer.md](application-policy-layer.md) for sessions, task
 scope, tool output screening and argument tainting.
@@ -48,7 +49,6 @@ scope, tool output screening and argument tainting.
 | Hook | Fires when |
 |---|---|
 | `on_outbound` | Before response sent |
-| `on_subagent` | Before sub-agent spawned |
 | `on_startup` | Gateway initialisation |
 
 ### How the registry works
