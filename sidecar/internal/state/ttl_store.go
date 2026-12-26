@@ -67,6 +67,20 @@ func (t *TTLStore) Get(sessionID string) *Session {
 	return e.s.Clone()
 }
 
+// Read calls fn with the live session, without copying it, and reports
+// whether the session exists and has not expired. Like Get, it does not renew
+// the expiry.
+func (t *TTLStore) Read(sessionID string, fn func(*Session)) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, ok := t.sessions[sessionID]
+	if !ok || !t.now().Before(e.expires) {
+		return false
+	}
+	fn(e.s)
+	return true
+}
+
 // Update applies fn to the session, creating it if needed, and renews its
 // expiry. An expired session is replaced by a fresh one rather than revived.
 func (t *TTLStore) Update(sessionID string, fn func(*Session)) {
