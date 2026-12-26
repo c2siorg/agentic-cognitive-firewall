@@ -58,6 +58,10 @@ class FirewallConnectionError(FirewallError):
     """Raised when the transport cannot connect to the sidecar after all retries."""
 
 
+class SessionStateError(FirewallError):
+    """The sidecar no longer has the state for this session."""
+
+
 class FirewallBlocked(FirewallError):
     """Raised by framework adapters when the firewall returns BLOCK.
 

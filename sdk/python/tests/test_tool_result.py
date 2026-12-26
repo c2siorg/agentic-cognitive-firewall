@@ -23,8 +23,14 @@ def firewall(monkeypatch):
     fw.sent = []  # type: ignore[attr-defined]
     fw.reply = {"decision": Decision.ALLOW.value, "sanitised_payload": b""}  # type: ignore[attr-defined]
 
-    def record(payload: bytes) -> dict:
-        fw.sent.append(json.loads(payload))
+    def record(payload: bytes, *, version: int = 1) -> dict:
+        context = json.loads(payload)
+        fw.sent.append(context)
+        if context["hook_type"] == "on_session_start":
+            return {
+                "decision": Decision.ALLOW.value,
+                "sanitised_payload": json.dumps({"session_protocol": 1, "session_handle": "a" * 32}).encode(),
+            }
         return fw.reply
 
     monkeypatch.setattr(fw._transport, "send", record)
@@ -58,8 +64,8 @@ def test_sanitised_result_is_unwrapped_to_plain_text(firewall):
 def test_session_variant_carries_the_session_id(firewall):
     s = firewall.session("s1")
     s.on_tool_result("web_fetch", "page")
-    assert firewall.sent[0]["session_id"] == "s1"
-    assert firewall.sent[0]["hook_type"] == "on_tool_result"
+    assert firewall.sent[1]["session_id"] == "s1"
+    assert firewall.sent[1]["hook_type"] == "on_tool_result"
 
 
 def test_langgraph_node_screens_tool_results():

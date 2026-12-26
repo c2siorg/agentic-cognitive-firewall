@@ -1,5 +1,5 @@
 # ACF — Task Scope Hook Policy
-# Scope: on_task
+# Scope: on_task and on_session_start
 #
 # A session declares the tools it needs, the values the developer vouches
 # for, and bounds on individual arguments. The sidecar has already checked
@@ -31,6 +31,12 @@ _rejected_by_sidecar if {
 # narrows it.
 _within_global_allowlist if {
     not data.config.tool_allowlist
+}
+
+# A managed session may track provenance without declaring a task scope.
+_within_global_allowlist if {
+    input.hook_type == "on_session_start"
+    input.task == {}
 }
 
 _within_global_allowlist if {

@@ -20,7 +20,7 @@ import socket
 import struct
 import time
 
-from .frame import encode_request, decode_response, FrameError
+from .frame import encode_request, decode_response, FrameError, VERSION
 from .models import FirewallConnectionError
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -37,7 +37,7 @@ class Transport:
         self.socket_path = socket_path
         self.key         = key
 
-    def send(self, payload: bytes) -> dict:
+    def send(self, payload: bytes, *, version: int = VERSION) -> dict:
         """Sign and send *payload*, return the decoded response dict.
 
         Retries up to MAX_ATTEMPTS on ``ConnectionRefusedError`` or
@@ -47,7 +47,7 @@ class Transport:
         Returns a dict with keys: decision (int), sanitised_payload (bytes).
         Raises FirewallConnectionError after exhausting retries.
         """
-        frame    = encode_request(payload, self.key)
+        frame    = encode_request(payload, self.key, version=version)
         delay    = BACKOFF_BASE
         last_err: Exception | None = None
 

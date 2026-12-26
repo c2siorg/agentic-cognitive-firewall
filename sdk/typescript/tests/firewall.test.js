@@ -10,10 +10,12 @@ const path = require("node:path");
 
 const {
   Firewall, Decision, FirewallError, FirewallConnectionError, isSanitised, guardTool, BLOCKED_CALL,
-  firewallNode, FirewallBlocked,
+  firewallNode, FirewallBlocked, SessionStateError,
 } = require("../dist/index.js");
 
 const KEY = crypto.randomBytes(32);
+const HANDLE = "a".repeat(32);
+const SESSION_ACK = JSON.stringify({ session_protocol: 1, session_handle: HANDLE });
 
 function socketPath() {
   const name = `acf-ts-test-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
@@ -34,18 +36,18 @@ async function fakeSidecar(decide) {
       const mac = buffer.subarray(22, 54);
       const payload = buffer.subarray(54, 54 + length);
       const head = Buffer.alloc(5);
-      head.writeUInt8(1, 0);
+      head.writeUInt8(buffer[1], 0);
       head.writeUInt32BE(length, 1);
       const expected = crypto.createHmac("sha256", KEY).update(Buffer.concat([head, nonce, payload])).digest();
       if (buffer[0] !== 0xac || !crypto.timingSafeEqual(mac, expected)) return socket.destroy();
       const context = JSON.parse(payload.toString("utf8"));
       received.push(context);
-      const [decision, text] = decide(context);
+      const [decision, text] = decide(context, buffer[1]);
       const body = Buffer.from(text ?? "");
       const header = Buffer.alloc(5);
       header.writeUInt8(decision, 0);
-      header.writeUInt32BE(decision === 1 ? body.length : 0, 1);
-      socket.end(Buffer.concat([header, decision === 1 ? body : Buffer.alloc(0)]));
+      header.writeUInt32BE(body.length, 1);
+      socket.end(Buffer.concat([header, body]));
     });
   });
   const where = socketPath();
@@ -77,8 +79,11 @@ test("hooks send the same payloads as the Python SDK", async () => {
   }
 });
 
-test("a session declares its scope once and tags every call with its id", async () => {
-  const sidecar = await fakeSidecar(() => [0]);
+test("a session declares its scope once and sends its handle on every call", async () => {
+  const sidecar = await fakeSidecar((ctx, version) => {
+    if (version !== 2) return [2];
+    return ctx.hook_type === "on_session_start" ? [0, SESSION_ACK] : [0];
+  });
   const fw = new Firewall({ socketPath: sidecar.where, hmacKey: KEY });
   try {
     const session = await fw.session({
@@ -89,7 +94,7 @@ test("a session declares its scope once and tags every call with its id", async 
     await session.onPrompt("pay the bill");
     await session.onToolCall("send_money", { recipient: "GB29", amount: 5 });
     const [task, prompt, call] = sidecar.received;
-    assert.equal(task.hook_type, "on_task");
+    assert.equal(task.hook_type, "on_session_start");
     assert.equal(task.provenance, "developer");
     assert.deepEqual(task.payload, {
       allowed_tools: ["read_file", "send_money"],
@@ -99,13 +104,15 @@ test("a session declares its scope once and tags every call with its id", async 
     assert.ok(/^[0-9a-f]{32}$/.test(task.session_id));
     assert.equal(prompt.session_id, task.session_id);
     assert.equal(call.session_id, task.session_id);
+    assert.equal(prompt.session_handle, HANDLE);
+    assert.equal(call.session_handle, HANDLE);
   } finally {
     await sidecar.close();
   }
 });
 
 test("a rejected scope throws instead of running unscoped", async () => {
-  const sidecar = await fakeSidecar((ctx) => [ctx.hook_type === "on_task" ? 2 : 0]);
+  const sidecar = await fakeSidecar((ctx) => [ctx.hook_type === "on_session_start" ? 2 : 0]);
   const fw = new Firewall({ socketPath: sidecar.where, hmacKey: KEY });
   try {
     await assert.rejects(fw.session({ allowedTools: ["delete_everything"] }), FirewallError);
@@ -173,5 +180,33 @@ test("the key comes from ACF_HMAC_KEY as hex", () => {
   } finally {
     if (saved === undefined) delete process.env.ACF_HMAC_KEY;
     else process.env.ACF_HMAC_KEY = saved;
+  }
+});
+
+
+test("an unscoped session requires acknowledgement and stops on state loss", async () => {
+  const sidecar = await fakeSidecar((ctx, version) => {
+    if (version !== 2) return [2];
+    return ctx.hook_type === "on_session_start" && Object.keys(ctx.payload).length === 0
+      ? [0, SESSION_ACK]
+      : [2, '{"session_error":"unavailable"}'];
+  });
+  const fw = new Firewall({ socketPath: sidecar.where, hmacKey: KEY });
+  try {
+    const session = await fw.session();
+    await assert.rejects(session.onToolCall("search", {}), SessionStateError);
+    assert.deepEqual(sidecar.received.map((ctx) => ctx.hook_type), ["on_session_start", "on_tool_call"]);
+  } finally {
+    await sidecar.close();
+  }
+});
+
+test("a sidecar that returns a bare allow cannot register a session", async () => {
+  const sidecar = await fakeSidecar(() => [0]);
+  const fw = new Firewall({ socketPath: sidecar.where, hmacKey: KEY });
+  try {
+    await assert.rejects(fw.session(), /did not acknowledge/);
+  } finally {
+    await sidecar.close();
   }
 });

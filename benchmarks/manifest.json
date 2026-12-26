@@ -3,7 +3,7 @@
   "frozen_at": "2026-10-10T22:01:07+01:00",
   "acf": {
     "repository": "https://github.com/c2siorg/agentic-cognitive-firewall",
-    "commit": "72677adbc54be73148780e8b3cafa7d161284167",
+    "commit": "cdd8ad6ddd91c646b00295ba7ec1672f1eef3d38",
     "artifacts": [
       {
         "path": "policies/v1/data/jailbreak_patterns.json",
@@ -23,7 +23,7 @@
       },
       {
         "path": "sdk/python/acf/firewall.py",
-        "sha256": "5034b7abedae2c117c7abeb3b7d82f126cf49b02eb50378ae203bdd7f18e62eb"
+        "sha256": "6dd484f3219a8ccd855b7d122210f3858b421d77e810a735c3ae1fcf45add8cd"
       }
     ],
     "pattern_provenance": {

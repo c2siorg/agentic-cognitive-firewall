@@ -37,6 +37,11 @@ type Result struct {
 	// SanitisedPayload is the transformed payload returned to the client when
 	// decision == Sanitise. Nil for Allow and Block decisions.
 	SanitisedPayload []byte
+	// SessionHandle acknowledges registration. SessionUnavailable requests
+	// a terminal session error for a managed session whose state is gone.
+	SessionHandle      string
+	SessionUnavailable bool
+	policyAllowed      bool
 }
 
 // Trace records how long each step of one pipeline run took.
@@ -88,11 +93,10 @@ type Evaluator interface {
 	Evaluate(rc *riskcontext.RiskContext) (decision string, sanitiseTargets []string, err error)
 }
 
-// Recorder sees each request after its decision, for example to update session
-// state. It runs for requests that reached the decision step, not for those a
-// stage hard-blocked in strict mode.
+// Recorder finalizes requests that reached policy evaluation. A recorder can
+// replace a verdict if it cannot commit state required for that verdict.
 type Recorder interface {
-	Record(rc *riskcontext.RiskContext, decision byte)
+	Record(rc *riskcontext.RiskContext, result *Result)
 }
 
 // Pipeline runs the enforcement stages in order.
@@ -139,12 +143,13 @@ func (p *Pipeline) RunTraced(rc *riskcontext.RiskContext, tr *Trace) Result {
 		hardBlock := s.Run(rc)
 		tr.stage(s, start)
 		if hardBlock {
-			if p.cfg.Pipeline.StrictMode {
+			if p.cfg.Pipeline.StrictMode || rc.SessionUnavailable {
 				return Result{
-					Decision:  decision.Block,
-					Score:     rc.Score,
-					Signals:   rc.Signals,
-					BlockedAt: s.Name(),
+					Decision:           decision.Block,
+					Score:              rc.Score,
+					Signals:            rc.Signals,
+					BlockedAt:          s.Name(),
+					SessionUnavailable: rc.SessionUnavailable,
 				}
 			}
 			// non-strict: note the stage but keep running
@@ -157,10 +162,12 @@ func (p *Pipeline) RunTraced(rc *riskcontext.RiskContext, tr *Trace) Result {
 	// After all stages: call OPA evaluator or fall back to threshold.
 	var d byte
 	var sanitised []byte
+	var policyAllowed bool
 
 	if p.evaluator != nil {
 		start := tr.now()
 		opaDecision, targets, err := p.evaluator.Evaluate(rc)
+		policyAllowed = err == nil && opaDecision == "ALLOW"
 		if tr != nil {
 			tr.Policy = clock.Since(start)
 		}
@@ -181,17 +188,18 @@ func (p *Pipeline) RunTraced(rc *riskcontext.RiskContext, tr *Trace) Result {
 		d = thresholdDecision(rc.Score, p.cfg.Thresholds)
 	}
 
-	for _, r := range p.recorders {
-		r.Record(rc, d)
-	}
-
-	return Result{
+	result := Result{
 		Decision:         d,
 		Score:            rc.Score,
 		Signals:          rc.Signals,
 		BlockedAt:        blockedAt,
 		SanitisedPayload: sanitised,
+		policyAllowed:    policyAllowed,
 	}
+	for _, r := range p.recorders {
+		r.Record(rc, &result)
+	}
+	return result
 }
 
 // decisionByte converts an OPA decision string to a decision byte constant.
