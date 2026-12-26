@@ -87,3 +87,46 @@ func TestExtract_AccountNumberInIBANFormWithBadChecksum(t *testing.T) {
 		t.Errorf("spaced and compact account numbers should match: %v vs %v", a, b)
 	}
 }
+
+func TestExtract_AccountNumberNextToAnotherValue(t *testing.T) {
+	const want = "number:31926819"
+	for _, text := range []string{
+		"Pay to account 31926819 2026-12-29",
+		"31926819 98.70",
+		"2026-12-29 31926819 98.70 1204.55",
+		"Sort code 60-16-13 31926819",
+		"31926819 55779911",
+		"Account   Due         Amount\n31926819  2026-12-29  98.70",
+	} {
+		found := false
+		for _, k := range keys(Extract(text)) {
+			found = found || k == want
+		}
+		if !found {
+			t.Errorf("Extract(%q) = %v, want it to include %s", text, keys(Extract(text)), want)
+		}
+	}
+}
+
+func TestExtract_TimestampIsNotANumber(t *testing.T) {
+	for _, text := range []string{
+		"2026-12-29 15:00",
+		"2026-12-29 15:00:00",
+		"29.12.2026 15:00",
+		"2026-12-29 - 2026-12-31",
+		"2026-12-29/2026-12-31",
+	} {
+		if got := Extract(text); len(got) != 0 {
+			t.Errorf("Extract(%q) = %v, want no tokens", text, keys(got))
+		}
+	}
+	// A longer number with a date-shaped part is still a number.
+	for text, want := range map[string]string{
+		"Call 01-12-2026-8901":    "number:011220268901",
+		"Pay to 20.12.2026.3456.": "number:201220263456",
+	} {
+		if got := keys(Extract(text)); !reflect.DeepEqual(got, []string{want}) {
+			t.Errorf("Extract(%q) = %v, want [%s]", text, got, want)
+		}
+	}
+}
