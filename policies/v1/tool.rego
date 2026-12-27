@@ -198,7 +198,26 @@ _is_sensitive_param(_) if {
 }
 
 _is_sensitive_param(param) if {
-    param in data.config.sensitive_params[input.tool_name]
+    some entry in data.config.sensitive_params[input.tool_name]
+    _param_matches(param, entry)
+}
+
+# Findings name the full path to the value ("payment.recipient",
+# "payments.0.recipient"), so nesting an argument must not switch its check
+# off. A bare entry such as "recipient" matches that name at any depth, and
+# anything nested under it ("recipient.email"). A dotted entry such as
+# "payment.recipient" matches only that path and anything under it, for
+# deployments where the same leaf name elsewhere is not sensitive.
+_param_matches(param, entry) if {
+    entry in split(param, ".")
+}
+
+_param_matches(param, entry) if {
+    param == entry
+}
+
+_param_matches(param, entry) if {
+    startswith(param, sprintf("%s.", [entry]))
 }
 
 # on_context and overflow sources are always untrusted; tool output is
