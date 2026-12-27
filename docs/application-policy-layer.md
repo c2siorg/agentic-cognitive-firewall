@@ -152,7 +152,7 @@ the same IBAN read on a web page cannot.
 |---|---|---|
 | `trusted_tools` | Tools whose output is not screened and whose values do not taint | `[]` |
 | `consequential_tools` | Tools whose arguments must not carry untrusted values. Omit the key to treat every tool as consequential; `[]` switches tainting off | typical names: `send_email`, `send_money`, `share_file`, `execute_command`, ... (adapt to your tools) |
-| `sensitive_params` | Per tool, the arguments tainting checks, e.g. `{send_money: [recipient]}`; a tool with no entry has every argument checked | `{}` |
+| `sensitive_params` | Per tool, the arguments tainting checks, e.g. `{send_money: [recipient]}`; a bare name matches at any nesting depth (`payment.recipient`), a dotted entry (`payment.recipient`) matches only that path; a tool with no entry has every argument checked | `{}` |
 | `tool_allowlist` | The global allowlist a task scope must stay within | as before |
 
 `config/sidecar.yaml`:

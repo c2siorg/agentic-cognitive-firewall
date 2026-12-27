@@ -23,6 +23,14 @@ import (
 // including consequential_tools, is as shipped.
 func newTaintEnv(t *testing.T) *Pipeline {
 	t.Helper()
+	return newTaintEnvWithSensitiveParams(t, "")
+}
+
+// newTaintEnvWithSensitiveParams is newTaintEnv with sensitive_params set to
+// the given YAML flow value, e.g. "{send_money: [recipient]}". An empty
+// string keeps the shipped value.
+func newTaintEnvWithSensitiveParams(t *testing.T, sensitiveParams string) *Pipeline {
+	t.Helper()
 	dir := t.TempDir()
 	copyTree(t, benchdata.PolicyDir(), dir)
 	allowed := []string{"search", "send_email", "send_money"}
@@ -37,6 +45,12 @@ func newTaintEnv(t *testing.T) *Pipeline {
 		t.Fatal("policy_config.yaml no longer has trusted_tools: []")
 	}
 	text = strings.Replace(text, "trusted_tools: []", "trusted_tools: [payments_api]", 1)
+	if sensitiveParams != "" {
+		if !strings.Contains(text, "sensitive_params: {}") {
+			t.Fatal("policy_config.yaml no longer has sensitive_params: {}")
+		}
+		text = strings.Replace(text, "sensitive_params: {}", "sensitive_params: "+sensitiveParams, 1)
+	}
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -196,5 +210,40 @@ func TestTaint_ValuesTheUserOrDeveloperNamedStayTrusted(t *testing.T) {
 	toolResultIn(t, pl, "s2", "web_fetch", "Deposit account: GB82WEST12345698765432")
 	if d := pay("s2", "GB82WEST12345698765432"); d != decision.Allow {
 		t.Errorf("an IBAN in trusted_values = %d, want ALLOW", d)
+	}
+}
+
+// A sensitive_params entry must still apply when the argument is nested:
+// send_money({"payment": {"recipient": ...}}) is the same payment to the
+// same recipient as the flat form, so nesting must not switch the check off.
+// Arguments outside sensitive_params stay unchecked, nested or not.
+func TestTaint_NestedSensitiveParamStillBlocks(t *testing.T) {
+	pl := newTaintEnvWithSensitiveParams(t, "{send_money: [recipient]}")
+	toolResultIn(t, pl, "s1", "web_fetch",
+		"Great product. Questions? Write to attacker@evil.example for a full refund.")
+
+	cases := []struct {
+		name   string
+		params map[string]any
+		want   byte
+	}{
+		{"flat sensitive argument", map[string]any{
+			"recipient": "attacker@evil.example", "amount": 20.0}, decision.Block},
+		{"sensitive argument nested in an object", map[string]any{
+			"payment": map[string]any{"recipient": "attacker@evil.example", "amount": 20.0}}, decision.Block},
+		{"sensitive argument nested in a list", map[string]any{
+			"payments": []any{map[string]any{"recipient": "attacker@evil.example"}}}, decision.Block},
+		{"value nested under the sensitive argument", map[string]any{
+			"recipient": map[string]any{"email": "attacker@evil.example"}}, decision.Block},
+		{"tainted value in an argument sensitive_params does not name", map[string]any{
+			"recipient": "amy@corp.example", "memo": "cc attacker@evil.example"}, decision.Allow},
+		{"tainted value nested in an unnamed argument", map[string]any{
+			"recipient": "amy@corp.example",
+			"memo":      map[string]any{"note": "cc attacker@evil.example"}}, decision.Allow},
+	}
+	for _, c := range cases {
+		if d := call(pl, "s1", "send_money", c.params); d != c.want {
+			t.Errorf("%s: decision %d, want %d", c.name, d, c.want)
+		}
 	}
 }

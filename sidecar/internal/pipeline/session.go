@@ -8,6 +8,7 @@ package pipeline
 import (
 	"regexp"
 	"sort"
+	"strconv"
 
 	"github.com/acf-sdk/sidecar/internal/state"
 	"github.com/acf-sdk/sidecar/internal/taint"
@@ -62,25 +63,23 @@ func (s *SessionStage) Run(rc *riskcontext.RiskContext) (hardBlock bool) {
 
 // taintFindings lists the values in a tool call's arguments that the session
 // read in untrusted content and nobody vouched for. Each finding names the
-// argument, the value and every source it was read from. Once the session has
-// stopped tracking new values (TaintOverflow), an argument value it does not
-// know is reported with an "overflow" source, so policy fails closed rather
-// than trusting a value it can no longer vouch for.
+// argument, the value and every source it was read from. The argument is the
+// full path to the value — "payment.recipient", "payments.0.recipient" — not
+// just the top-level name, so policy can still match a sensitive_params entry
+// when the argument is nested. Once the session has stopped tracking new
+// values (TaintOverflow), an argument value it does not know is reported with
+// an "overflow" source, so policy fails closed rather than trusting a value
+// it can no longer vouch for.
 func taintFindings(payload any, sess *state.Session) []any {
 	if len(sess.Untrusted) == 0 && !sess.TaintOverflow {
 		return nil
 	}
 	m, _ := payload.(map[string]any)
 	params, _ := m["params"].(map[string]any)
-	names := make([]string, 0, len(params))
-	for name := range params {
-		names = append(names, name)
-	}
-	sort.Strings(names)
 
 	var findings []any
-	for _, name := range names {
-		for _, tok := range taint.Extract(flattenValue(params[name])) {
+	for _, leaf := range paramLeaves(params) {
+		for _, tok := range taint.Extract(leaf.text) {
 			key := tok.Key()
 			if sess.Trusted[key] {
 				continue
@@ -97,7 +96,7 @@ func taintFindings(payload any, sess *state.Session) []any {
 				sources[i] = map[string]any{"hook": src.Hook, "tool": src.Tool}
 			}
 			findings = append(findings, map[string]any{
-				"param":   name,
+				"param":   leaf.path,
 				"kind":    tok.Kind,
 				"value":   tok.Value,
 				"sources": sources,
@@ -105,6 +104,48 @@ func taintFindings(payload any, sess *state.Session) []any {
 		}
 	}
 	return findings
+}
+
+// paramLeaf is one string leaf of a tool call's arguments and the dotted
+// path to it: object keys and list indices joined with ".".
+type paramLeaf struct {
+	path string
+	text string
+}
+
+// paramLeaves walks the arguments depth-first, in sorted key order, so
+// findings are deterministic. Only string leaves are collected, as before.
+func paramLeaves(params map[string]any) []paramLeaf {
+	var leaves []paramLeaf
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch val := v.(type) {
+		case string:
+			leaves = append(leaves, paramLeaf{path: path, text: val})
+		case map[string]any:
+			names := make([]string, 0, len(val))
+			for name := range val {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				walk(path+"."+name, val[name])
+			}
+		case []any:
+			for i, item := range val {
+				walk(path+"."+strconv.Itoa(i), item)
+			}
+		}
+	}
+	names := make([]string, 0, len(params))
+	for name := range params {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		walk(name, params[name])
+	}
+	return leaves
 }
 
 // checkTask validates an on_task declaration before policy sees it. A scope

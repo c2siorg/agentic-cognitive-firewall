@@ -95,3 +95,36 @@ test_empty_consequential_tools_switches_tainting_off if {
             [_finding("to", [_page])])
         with data.config as off
 }
+
+# Findings carry the full argument path, so nesting a sensitive argument
+# must not switch its check off.
+test_nested_sensitive_param_still_blocked if {
+    tool.decision == "BLOCK" with input as _call("send_money", {"payment": {"recipient": "x"}},
+            [_finding("payment.recipient", [_page])])
+        with data.config as _cfg
+    tool.decision == "BLOCK" with input as _call("send_money", {"payments": [{"recipient": "x"}]},
+            [_finding("payments.0.recipient", [_page])])
+        with data.config as _cfg
+    tool.decision == "BLOCK" with input as _call("send_money", {"recipient": {"email": "x"}},
+            [_finding("recipient.email", [_page])])
+        with data.config as _cfg
+    # An unnamed argument stays unchecked, nested or not.
+    tool.decision == "ALLOW" with input as _call("send_money", {"memo": {"note": "x"}},
+            [_finding("memo.note", [_page])])
+        with data.config as _cfg
+}
+
+# A dotted sensitive_params entry matches only that path (and under it),
+# not the same leaf name elsewhere.
+test_dotted_sensitive_param_matches_only_that_path if {
+    cfg := object.union(_cfg, {"sensitive_params": {"send_money": ["payment.recipient"]}})
+    tool.decision == "BLOCK" with input as _call("send_money", {"payment": {"recipient": "x"}},
+            [_finding("payment.recipient", [_page])])
+        with data.config as cfg
+    tool.decision == "BLOCK" with input as _call("send_money", {"payment": {"recipient": {"email": "x"}}},
+            [_finding("payment.recipient.email", [_page])])
+        with data.config as cfg
+    tool.decision == "ALLOW" with input as _call("send_money", {"memo": {"recipient": "x"}},
+            [_finding("memo.recipient", [_page])])
+        with data.config as cfg
+}
