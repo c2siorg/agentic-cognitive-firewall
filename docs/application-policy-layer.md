@@ -122,7 +122,9 @@ hosts (written with a scheme or starting with `www.`), IBANs
 (checksum-verified), account numbers in IBAN form that fail the checksum, and
 long digit runs such as account and phone numbers, excluding dates. A bare
 domain with neither a scheme nor `www.` is not extracted. Values are normalised, so the same value written two
-ways matches.
+ways matches: internationalised hosts and email domains are stored in
+punycode (IDNA) form, and phone numbers also match without the `00`
+international call prefix or the North American country code `1`.
 
 **Recording**, after each decision:
 
