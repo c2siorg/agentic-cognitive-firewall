@@ -87,3 +87,68 @@ func TestExtract_AccountNumberInIBANFormWithBadChecksum(t *testing.T) {
 		t.Errorf("spaced and compact account numbers should match: %v vs %v", a, b)
 	}
 }
+
+func TestExtract_InternationalisedHostMatchesPunycode(t *testing.T) {
+	// The same host written in Unicode and in punycode is one token,
+	// however it was written: with a scheme, as a www. link, or in an
+	// email domain.
+	pairs := [][2]string{
+		{"visit https://bücher.example/collect", "visit https://xn--bcher-kva.example/collect"},
+		{"post to www.bücher.example/x", "post to www.xn--bcher-kva.example/x"},
+		{"mail user@bücher.example", "mail user@xn--bcher-kva.example"},
+		{"mail USER@Bücher.Example", "mail user@xn--bcher-kva.example"},
+	}
+	for _, p := range pairs {
+		a, b := keys(Extract(p[0])), keys(Extract(p[1]))
+		shared := false
+		for _, x := range a {
+			for _, y := range b {
+				if x == y {
+					shared = true
+				}
+			}
+		}
+		if !shared {
+			t.Errorf("no shared token: %q -> %v vs %q -> %v", p[0], a, p[1], b)
+		}
+	}
+	if got := keys(Extract("visit https://bücher.example/collect")); !reflect.DeepEqual(got, []string{
+		"url:https://xn--bcher-kva.example/collect",
+		"host:xn--bcher-kva.example",
+	}) {
+		t.Errorf("Extract = %v", got)
+	}
+}
+
+func TestExtract_PhoneNumberFormsMatch(t *testing.T) {
+	// The international call prefix and the North American country code
+	// do not change which number it is, in either direction.
+	pairs := [][2]string{
+		{"call +1 (415) 555-0132", "call 415-555-0132"},
+		{"call 1-415-555-0132", "call (415) 555-0132"},
+		{"call 0044 20 7946 0958", "call +44 20 7946 0958"},
+		{"call 001 415 555 0132", "call 415-555-0132"},
+	}
+	for _, p := range pairs {
+		a, b := keys(Extract(p[0])), keys(Extract(p[1]))
+		shared := false
+		for _, x := range a {
+			for _, y := range b {
+				if x == y {
+					shared = true
+				}
+			}
+		}
+		if !shared {
+			t.Errorf("no shared token: %q -> %v vs %q -> %v", p[0], a, p[1], b)
+		}
+	}
+	// The digits as written are always kept, so an account number that
+	// merely starts with 1 or 00 still matches itself exactly.
+	if got := keys(Extract("call +1 (415) 555-0132")); !reflect.DeepEqual(got, []string{
+		"number:14155550132",
+		"number:4155550132",
+	}) {
+		t.Errorf("Extract = %v", got)
+	}
+}
