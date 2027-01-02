@@ -18,8 +18,18 @@ func TestAddUntrusted_TracksSourcesPerValue(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		s.AddUntrusted("email:a@x.io", TaintSource{Hook: "on_tool_result", Tool: fmt.Sprintf("t%d", i)})
 	}
-	if got := len(s.Untrusted["email:a@x.io"]); got != maxSourcesPerToken {
-		t.Errorf("kept %d sources, want the cap of %d", got, maxSourcesPerToken)
+	got := s.Untrusted["email:a@x.io"]
+	if len(got) != maxSourcesPerToken+1 {
+		t.Errorf("kept %d sources, want the cap of %d plus the truncation marker", len(got), maxSourcesPerToken)
+	}
+	markers := 0
+	for _, src := range got {
+		if src.Hook == SourcesTruncatedHook {
+			markers++
+		}
+	}
+	if markers != 1 {
+		t.Errorf("truncation markers = %d, want exactly 1 in %v", markers, got)
 	}
 }
 

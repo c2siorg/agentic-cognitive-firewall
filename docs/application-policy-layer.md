@@ -135,7 +135,10 @@ ways matches.
 
 A trusted value is never tainted. Each session tracks at most 4096 untrusted and
 2048 trusted values; past the untrusted cap, an argument value the session no
-longer knows is reported with an `overflow` source, so policy fails closed.
+longer knows is reported with an `overflow` source, so policy fails closed. A
+value keeps at most four recorded sources; a further distinct source is
+reported with a `sources_truncated` source instead of being dropped, so
+truncation cannot hide an untrusted source behind trusted ones.
 
 **Deciding.** On `on_tool_call`, each argument value carrying an untrusted
 value becomes a finding in `input.state.taint`. `tool.rego` blocks the call when
